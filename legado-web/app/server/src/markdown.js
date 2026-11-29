@@ -98,8 +98,22 @@ function mdToHtml(src) {
 }
 
 /** .md 电子书分章：按 # / ## 标题切，正文按段落/引用/代码 */
+function stripBookHeader(lines) {
+  // 开头的 "# 书名" 与紧随的 "> 元信息" 是整本头，不属于任何章节；
+  // 只有后面还存在章节标题时才剥离，避免单章 md 被清空。
+  const head = lines.slice(0, 30);
+  const hasMore = head.slice(1).some((l) => /^#{1,6}\s+/.test(l));
+  if (!hasMore) return lines;
+  let i = 0;
+  while (i < lines.length && /^\s*$/.test(lines[i])) i++;
+  if (!/^#\s+/.test(lines[i] || '')) return lines;
+  i++;
+  while (i < lines.length && (/^\s*$/.test(lines[i]) || /^\s*>/.test(lines[i]))) i++;
+  return lines.slice(i);
+}
+
 function mdToChapters(src, fallbackTitle) {
-  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  const lines = stripBookHeader(String(src || '').replace(/\r\n?/g, '\n').split('\n'));
   const chapters = [];
   let cur = null;
   let fence = false;

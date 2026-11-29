@@ -71,7 +71,7 @@ function ebookMode(cfg) {
   return 'proxy';
 }
 
-const TRE_FORMATS = ['epub', 'mobi', 'azw', 'azw3', 'prc', 'pdf', 'txt', 'md'];
+const TRE_FORMATS = ['epub', 'mobi', 'azw', 'azw3', 'prc', 'pdf', 'txt']; // md 走本地 mdToChapters
 
 /** TRE（FnParse）远端解析：下发任务，FnParse 解析完按分片回传 /api/m/ebook/part */
 function dispatchTre(ctx, entry, cfg) {

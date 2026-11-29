@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.1
+version=4.0.2
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=扫码接入安全加固：二维码不再包含 apiToken，改为一次性配对码（10 分钟、单次、按 IP 限流）；新增 POST /api/connect/pair 换取令牌；设置页二维码提示有效期
+changelog=md 链路收口：TRE 派发白名单移除 md（本地 mdToChapters 秒级解析）；mdToChapters 与 TXT Markdown 分章跳过书首 # 书名与 > 元信息；md 上传白名单/扫描 purge 修复已在 4.0.x 内

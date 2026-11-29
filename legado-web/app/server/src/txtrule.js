@@ -101,7 +101,18 @@ function pickRule(lines) {
  * @returns {null|Array<{title:string,paragraphs:Array}>}
  */
 function splitMarkdownChapters(text) {
-  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  let lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  // 书首 "# 书名" + "> 元信息" 不算章节（后面还有标题时才剥离）
+  const headHasMore = lines.slice(0, 30).slice(1).some((l) => /^#{1,6}\s+/.test(l));
+  if (headHasMore) {
+    let i = 0;
+    while (i < lines.length && /^\s*$/.test(lines[i])) i++;
+    if (/^#\s+/.test(lines[i] || '')) {
+      i++;
+      while (i < lines.length && (/^\s*$/.test(lines[i]) || /^\s*>/.test(lines[i]))) i++;
+      lines = lines.slice(i);
+    }
+  }
   const heads = [];
   let fence = false;
   lines.forEach((line, i) => {
