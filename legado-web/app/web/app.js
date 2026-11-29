@@ -2793,6 +2793,34 @@ async function renderSettings() {
           <div class="switch" id="sw-pymode"></div></div>
         <div class="row"><div class="label">TRE 代理解析<div class="desc">EPUB / MOBI 交给在线设备解析（关闭则只用本机）</div></div>
           <div class="switch ${cfg.treProxy !== false ? 'on' : ''}" id="sw-tre-proxy"></div></div>
+        <div class="row row-stack">
+          <div class="label">TRE 解析服务<div class="desc" id="tre-status">自动探测中…</div></div>
+          <div class="acc-controls">
+            <button class="btn" id="tre-scan" style="padding:6px 12px;font-size:12px">自动探测</button>
+            <button class="btn ghost" id="tre-auto" style="padding:6px 10px;font-size:12px">恢复自动</button>
+          </div>
+        </div>
+        <div id="tre-devices" class="tre-devices"><div class="tre-empty">正在扫描局域网 8790 端口…</div></div>
+        <div class="row row-stack">
+          <div class="label">手动地址（可选）<div class="desc">不填则使用自动发现的第一台；填写后优先手动地址</div></div>
+          <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="留空自动发现，或填 http://10.5.4.194:8790" />
+        </div>
+        <div class="row row-stack">
+          <div class="label">服务端可达地址<div class="desc">FnParse 回传用，必须它可访问（不能填 127.0.0.1）</div></div>
+          <input type="text" id="set-tre-base" value="${esc(cfg.serviceBase || '')}" placeholder="http://10.5.4.70:1123" />
+        </div>
+          <input type="password" id="set-tre-token" value="${esc(cfg.treClientToken || '')}" placeholder="留空沿用 apiToken" />
+        </div>
+        <div class="row"><div class="label">TRE 超时回落<div class="desc">分钟无分片则回落本机解析</div></div>
+          <input type="number" id="set-tre-stale" min="1" max="120" value="${Number(cfg.treClientStaleMin) || 15}" style="width:72px" />
+        </div>
+        <div class="row row-stack">
+          <div class="label">TRE 令牌<div class="desc">留空沿用系统访问令牌；填写后用于 FnParse 回传</div></div>
+          <input type="password" id="set-tre-token" value="${esc(cfg.treClientToken || '')}" placeholder="留空沿用 apiToken" />
+        </div>
+        <div class="row"><div class="label">TRE 令牌有效期<div class="desc">天；0=永久，过期后自动回落系统令牌</div></div>
+          <input type="number" id="set-tre-ttl" min="0" max="3650" value="${Number(cfg.treClientTokenTtlDays) || 0}" style="width:80px" />
+        </div>
         <div class="row"><div class="label">电子书解析<div class="desc" id="stat-ebook-mode">-</div></div>
           <select id="set-ebook-mode" style="max-width:46%;font-size:12px">
             <option value="proxy">代理解析（手机优先）</option>
@@ -2852,27 +2880,6 @@ async function renderSettings() {
             <div class="desc">生成二维码，手机 App 扫码自动填入地址与令牌</div>
           </div>
           <button class="btn" id="qr-connect">显示二维码</button>
-        </div>
-        <div class="row row-stack">
-          <div class="label">TRE 解析服务<div class="desc" id="tre-status">自动探测中…</div></div>
-          <div class="acc-controls">
-            <button class="btn" id="tre-scan" style="padding:6px 12px;font-size:12px">自动探测</button>
-            <button class="btn ghost" id="tre-auto" style="padding:6px 10px;font-size:12px">恢复自动</button>
-          </div>
-        </div>
-        <div id="tre-devices" class="tre-devices"><div class="tre-empty">正在扫描局域网 8790 端口…</div></div>
-        <div class="row row-stack">
-          <div class="label">手动地址（可选）<div class="desc">不填则使用自动发现的第一台；填写后优先手动地址</div></div>
-          <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="留空自动发现，或填 http://10.5.4.194:8790" />
-        </div>
-        <div class="row row-stack">
-          <div class="label">服务端可达地址<div class="desc">FnParse 回传用，必须它可访问（不能填 127.0.0.1）</div></div>
-          <input type="text" id="set-tre-base" value="${esc(cfg.serviceBase || '')}" placeholder="http://10.5.4.70:1123" />
-        </div>
-          <input type="password" id="set-tre-token" value="${esc(cfg.treClientToken || '')}" placeholder="留空沿用 apiToken" />
-        </div>
-        <div class="row"><div class="label">TRE 超时回落<div class="desc">分钟无分片则回落本机解析</div></div>
-          <input type="number" id="set-tre-stale" min="1" max="120" value="${Number(cfg.treClientStaleMin) || 15}" style="width:72px" />
         </div>
         <details class="dev-fold" id="dev-fold">
           <summary><span>解析设备与评分</span><span class="desc">评分由服务端计算，实时同步</span></summary>
@@ -3529,13 +3536,15 @@ async function renderSettings() {
         const treBase = $('#set-tre-base');
         const treToken = $('#set-tre-token');
         const treStale = $('#set-tre-stale');
+        const treTtl = $('#set-tre-ttl');
         const saveTre = () => api('/config', { method: 'POST', body: {
           treClientUrl: (treUrl && treUrl.value || '').trim(),
           serviceBase: (treBase && treBase.value || '').trim(),
           treClientToken: (treToken && treToken.value || '').trim(),
+          treClientTokenTtlDays: Number(treTtl && treTtl.value) || 0,
           treClientStaleMin: Number(treStale && treStale.value) || 15,
         } }).catch(() => {});
-        [treUrl, treBase, treToken, treStale].forEach((el) => { if (el) el.onchange = saveTre; });
+        [treUrl, treBase, treToken, treTtl, treStale].forEach((el) => { if (el) el.onchange = saveTre; });
         const renderTreDevices = (devices) => {
           const box = $('#tre-devices');
           const status = $('#tre-status');

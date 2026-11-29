@@ -79,7 +79,11 @@ function dispatchTre(ctx, entry, cfg) {
   const base = tre.activeUrl(cfg);
   const serviceBase = String(cfg.serviceBase || '').trim().replace(/\/+$/, '');
   if (!base || !serviceBase) return false;
-  const token = String(cfg.treClientToken || '').trim() || ctx.token();
+  let treToken = String(cfg.treClientToken || '').trim();
+  const ttlDays = Number(cfg.treClientTokenTtlDays) || 0;
+  const tokenAt = Number(cfg.treClientTokenAt) || 0;
+  if (treToken && ttlDays > 0 && tokenAt && Date.now() - tokenAt > ttlDays * 86400000) treToken = '';
+  const token = treToken || ctx.token();
   const body = {
     sha1,
     name: entry.name,

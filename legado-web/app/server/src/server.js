@@ -1500,6 +1500,7 @@ function accessGate(req, url, pathname) {
   if (PUBLIC_PATHS.has(pathname)) return { ok: true };
   // 客户端上传只带上传令牌（与 apiToken 分离）
   if (pathname === '/api/m/ebook/upload' && checkUploadToken(req, url)) return { ok: true };
+  if (pathname === '/api/m/ebook/part' && checkTreToken(req, url)) return { ok: true };
   const byToken = checkApiToken(req, url);
   const byCookie = cookieOf(req, 'fr_token') && cookieOf(req, 'fr_token') === apiToken();
   const mode = String(store.config.accessMode || 'wan').toLowerCase();
@@ -1515,6 +1516,22 @@ function accessGate(req, url, pathname) {
   if (byToken || byCookie) return { ok: true };
   if (mode === 'lan' && isPrivateClient(req)) return { ok: true };
   return { ok: false, status: 401, error: mode === 'wan' ? '需要登录或令牌' : '仅允许局域网访问' };
+}
+
+/** TRE 回传令牌：未填写时回落系统令牌；填写后按有效期判断 */
+function treTokenActive(cfg) {
+  const t = String((cfg && cfg.treClientToken) || '').trim();
+  if (!t) return '';
+  const ttlDays = Number(cfg.treClientTokenTtlDays) || 0;
+  const at = Number(cfg.treClientTokenAt) || 0;
+  if (ttlDays > 0 && at && Date.now() - at > ttlDays * 86400000) return '';
+  return t;
+}
+
+function checkTreToken(req, url) {
+  const t = req.headers['x-api-token'] || url.searchParams.get('token');
+  const expected = treTokenActive(store.config);
+  return !!t && !!expected && t === expected;
 }
 
 function checkApiToken(req, url) {
@@ -3402,7 +3419,8 @@ async function route(req, res, url) {
 
   // 客户端传书用自己的令牌（X-Upload-Token / ?token=），不走 X-Api-Token
   const isUploadPath = p === '/api/m/ebook/upload';
-  if (p.startsWith('/api/m/') && !isUploadPath && !checkApiToken(req, url)) {
+  const isTrePartPath = p === '/api/m/ebook/part';
+  if (p.startsWith('/api/m/') && !isUploadPath && !checkApiToken(req, url) && !(isTrePartPath && checkTreToken(req, url))) {
     return json(res, 401, { error: 'token 无效，请在「设置 → 手机接入」查看访问令牌' });
   }
 
@@ -3562,7 +3580,7 @@ async function route(req, res, url) {
 
   // ---- 本地电子书：App 上传解析分片 ----
   if (p === '/api/m/ebook/part' && method === 'POST') {
-    if (!checkApiToken(req, url)) return json(res, 401, { error: 'token 无效' });
+    if (!checkApiToken(req, url) && !checkTreToken(req, url)) return json(res, 401, { error: 'token 无效' });
     const sha1 = String(searchParams.get('sha1') || '').toLowerCase();
     const seq = Number(searchParams.get('seq') || 0);
     const total = Number(searchParams.get('total') || 0);
@@ -6268,13 +6286,16 @@ function mergeFeedIntoBook(feed) {
   if (p === '/api/config' && method === 'POST') {
     const body = await readJson(req);
     // 配置写入白名单：令牌/账号/凭据不允许经此接口修改
-    for (const k of ['apiToken', 'uploadToken', 'accounts', 'cookies', 'treClientToken']) delete body[k];
+    for (const k of ['apiToken', 'uploadToken', 'accounts', 'cookies']) delete body[k];
     for (const k of ['downloadDir', 'ebookDir']) {
       if (body && body[k]) {
         const okDir = safeUserDir(body[k], k === 'ebookDir' ? [store.dataDir, store.config.downloadDir] : [store.dataDir]);
         if (!okDir) return json(res, 400, { error: '目录不允许：' + k });
         body[k] = okDir;
       }
+    }
+    if (body && Object.prototype.hasOwnProperty.call(body, 'treClientToken')) {
+      body.treClientTokenAt = Date.now();
     }
     if (body && body.downloadDir) {
       const wanted = String(body.downloadDir).trim();

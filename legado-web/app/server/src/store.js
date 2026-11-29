@@ -20,11 +20,13 @@ const DEFAULT_CONFIG = {
   // 电子书解析模式：proxy=优先手机上解析（默认），local=只用本机，off=关闭
   ebookMode: 'proxy',
   // TRE 引擎：EPUB/MOBI 是否交给在线设备代理解析
-  accessMode: 'lan', // lan=局域网免登录（仅私网）/ wan=必须登录
+  accessMode: 'wan', // wan=必须登录（默认）/ lan=仅私网免登录
   treProxy: true,
   treClientUrl: '',
   serviceBase: '',
   treClientToken: '',
+  treClientTokenAt: 0,
+  treClientTokenTtlDays: 0,
   treClientStaleMin: 15,
   // Python 工作模式：aux=辅助（TXT 下载/查重去重/缓存转换），core=接管 Node 规则引擎
   pyMode: 'aux',
