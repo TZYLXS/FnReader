@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.4
+version=4.0.5
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=TRE 配置归入「引擎与解析」，恢复 TRE 自定义令牌并支持有效期（天，过期自动回落系统令牌）；/api/m/ebook/part 接受 TRE 令牌；默认访问模式改为广域网（必须登录），局域网模式可切
+changelog=服务端内置 .nb → Markdown：支持 FnParse FNBK1 容器，上传/扫描 .nb 自动转 md 并本地分章，不再依赖大屏端转换

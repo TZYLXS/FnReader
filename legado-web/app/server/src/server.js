@@ -1403,6 +1403,7 @@ const ebookBus = require('./ebook/bus');
 const treDiscover = require('./ebook/tre');
 const ebookRender = require('./ebook/render');
 const ebookLocal = require('./ebook/local');
+const ebookNb = require('./ebook/nb');
 const ebookPages = require('./ebook/pdfpages');
 const { splitTxtChapters: splitTxtByRules } = require('./txtrule');
 
@@ -1443,7 +1444,7 @@ function checkUploadToken(req, url) {
   return !!t && t === uploadToken();
 }
 
-const UPLOAD_FORMATS = { '.pdf': 'pdf', '.mobi': 'mobi', '.prc': 'mobi', '.azw': 'mobi', '.azw3': 'mobi', '.epub': 'epub', '.txt': 'txt', '.md': 'md', '.markdown': 'md' };
+const UPLOAD_FORMATS = { '.pdf': 'pdf', '.mobi': 'mobi', '.prc': 'mobi', '.azw': 'mobi', '.azw3': 'mobi', '.epub': 'epub', '.txt': 'txt', '.md': 'md', '.markdown': 'md', '.nb': 'nb' };
 
 function ipIsPrivate(ip) {
   const v = String(ip || '').replace(/^::ffff:/, '');
@@ -3671,7 +3672,7 @@ async function route(req, res, url) {
     const ext = path.extname(rawName).toLowerCase();
     const format = UPLOAD_FORMATS[ext];
     if (!rawName || !format) {
-      return json(res, 400, { error: '只支持 pdf / mobi / prc / azw / azw3 / epub / txt / md', code: 'format' });
+      return json(res, 400, { error: '只支持 pdf / mobi / prc / azw / azw3 / epub / txt / md / nb', code: 'format' });
     }
 
     const safeName =
@@ -3709,13 +3710,31 @@ async function route(req, res, url) {
       return json(res, 413, { error: `上传失败：${e.message}（上限 ${Math.round(maxBytes / 1048576)} MB）` });
     }
 
-    let finalName = safeName;
+    // .nb：服务端直接转 Markdown（FNBK1 容器 / gzip JSON），落成 .md 再走扫描
+    let finalExt = ext;
+    let converted = null;
+    if (format === 'nb') {
+      try {
+        const buf = fs.readFileSync(tmp);
+        converted = ebookNb.nbToMarkdown(buf);
+        const mdName = path.basename(safeName, ext) + '.md';
+        fs.writeFileSync(path.join(dir, mdName), converted.markdown, 'utf8');
+        fs.unlinkSync(tmp);
+        finalExt = '.md';
+        size = Buffer.byteLength(converted.markdown);
+      } catch (e) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        return json(res, 400, { error: 'nb 转换失败：' + (e.message || e), code: e.code || 'nb-convert' });
+      }
+    }
+
+    let finalName = path.basename(safeName, ext) + finalExt;
     for (let i = 2; fs.existsSync(path.join(dir, finalName)); i++) {
       const base = path.basename(safeName, ext);
-      finalName = `${base} (${i})${ext}`;
+      finalName = `${base} (${i})${finalExt}`;
     }
     const dest = path.join(dir, finalName);
-    fs.renameSync(tmp, dest);
+    if (!converted) fs.renameSync(tmp, dest);
     try {
       const old = Date.now() / 1000 - 120;
       fs.utimesSync(dest, old, old); // 绕过扫描的 20 秒 mtime 保护
@@ -3734,11 +3753,12 @@ async function route(req, res, url) {
     return json(res, 200, {
       ok: true,
       name: finalName,
-      format,
+      format: converted ? 'md' : format,
       size,
       sha1: entry ? entry.sha1 : '',
       status: entry ? entry.status : 'discovered',
       path: dest,
+      converted: converted ? { from: 'nb', chapters: converted.chapters, chars: converted.chars, name: converted.name } : undefined,
     });
   }
 
@@ -3749,7 +3769,7 @@ async function route(req, res, url) {
       token: uploadToken(),
       dir: ebookScan.ebookDir(ebookCtx),
       maxMB: Number(store.config.uploadMaxMB) || 1024,
-      formats: ['pdf', 'mobi', 'azw3', 'epub', 'txt', 'md'],
+      formats: ['pdf', 'mobi', 'azw3', 'epub', 'txt', 'md', 'nb'],
       endpoint: '/api/m/ebook/upload?name=<文件名>&token=<上传令牌>',
     });
   }

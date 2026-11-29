@@ -6,6 +6,7 @@ const { parseMobi } = require('./mobi');
 const { parsePdf } = require('./pdf');
 const { parseTxt } = require('./text');
 const { mdToChapters } = require('../markdown');
+const { nbToMarkdown } = require('./nb');
 const { splitTxtChapters } = require('../txtrule');
 const { clean } = require('./html');
 const store = require('./store');
@@ -32,6 +33,11 @@ function parseByFormat(buf, format, name, file) {
         rule: r.rule,
       };
     }
+  }
+  if (format === 'nb') {
+    const md = nbToMarkdown(buf).markdown;
+    const chapters = mdToChapters(md, name);
+    return { meta: { title: name, author: '' }, chapters, chars: chapters.reduce((n, c) => n + c.paragraphs.reduce((m, p) => m + (p.t || '').length, 0), 0) };
   }
   if (format === 'md') {
     const chapters = mdToChapters(buf.toString('utf8'), name);

@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const store = require('./store');
 const bus = require('./bus');
 
-const EXTS = ['.epub', '.mobi', '.azw', '.azw3', '.prc', '.pdf', '.txt'];
+const EXTS = ['.epub', '.mobi', '.azw', '.azw3', '.prc', '.pdf', '.txt', '.md', '.markdown', '.nb'];
 const SKIP_DIRS = new Set([
   '@eaDir', '#recycle', '.@#', '.git', 'node_modules',
   // 下载缓存/封面/临时目录：里面的分章 txt 不能当电子书收录（曾一次扫出 1300+ 假书）
@@ -27,6 +27,7 @@ function formatOf(file) {
   if (ext === '.mobi' || ext === '.prc' || ext === '.azw' || ext === '.azw3') return 'mobi';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.txt') return 'txt';
+  if (ext === '.nb') return 'nb';
   if (ext === '.md' || ext === '.markdown') return 'md';
   return '';
 }
