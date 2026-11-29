@@ -3606,6 +3606,7 @@ async function renderSettings() {
                 svg = '';
               }
               box.innerHTML = `<h3>扫码接入</h3>
+                <div class="desc" style="margin:2px 0 8px">二维码含一次性配对码，${Math.round((r.expiresIn || 600) / 60)} 分钟内有效、仅可使用一次；App 扫码后用 POST /api/connect/pair 换取令牌。</div>
                 <div style="text-align:center;padding:8px 0">${svg || '<div class="desc">二维码生成失败</div>'}</div>
                 <div class="desc" style="word-break:break-all;font-size:12px">${esc(r.text || r.base || '')}</div>
                 <div class="modal-actions"><button class="btn primary" id="modal-close">关闭</button></div>`;

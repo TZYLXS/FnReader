@@ -1300,8 +1300,19 @@ GET /api/m/sources.json      X-Api-Token: …
 | `type` | 固定 `fnreader-connect` |
 | `name` | 服务端应用名 |
 | `base` | 服务端可达地址（含端口） |
-| `token` | 访问令牌 |
+| `pairToken` | 一次性配对码（10 分钟、单次），不直接下发 apiToken |
+| `expiresAt` | 配对码过期时间（毫秒） |
 | `caps` | 能力列表：search/books/progress/sources/ebook/tre |
 | `at` | 生成时间（毫秒，仅提示用） |
 
 App 扫码后解析 `payload`，把 `base` + `token` 写入接入配置即可；二维码由网页端用本地 `qrcode.min.js` 生成，不依赖外网。
+
+配对换令牌：
+
+```
+POST /api/connect/pair
+{ "pairToken": "<二维码里的 pairToken>", "name": "可选设备名" }
+→ { ok:true, token:"<apiToken>", base:"http://10.5.4.70:1122", name:"legado-web", pairedAt:... }
+```
+
+配对码单次使用、10 分钟过期，失败尝试按 IP 限流（10 次/10 分钟）。二维码本身不含 apiToken，截图泄露的风险被限制在 10 分钟内且只能换一次；仍建议在 HTTPS 反代后使用，避免局域网明文嗅探。

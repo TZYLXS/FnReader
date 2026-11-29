@@ -7,6 +7,7 @@ const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const store = require('./store');
 const db = require('./db');
+const pairing = require('./pairing');
 const diskCache = require('./cache');
 
 // ---- 运行日志环形缓冲：导出日志给外部模型定位问题 ----
@@ -6103,22 +6104,42 @@ function mergeFeedIntoBook(feed) {
     return json(res, 200, cfg);
   }
   // 扫码接入：返回 App 可解析的接入信息（地址 + 令牌 + 能力）
+  // 扫码配对换令牌：pairToken 单次有效，成功后才返回 apiToken
+  if (p === '/api/connect/pair' && method === 'POST') {
+    const body = await readJson(req).catch(() => ({}));
+    const r = pairing.redeem(body && body.pairToken, req.socket && req.socket.remoteAddress || '');
+    if (!r.ok) return json(res, 403, { ok: false, error: r.error });
+    return json(res, 200, { ok: true, token: apiToken(), base: directBase(req), name: APPNAME, pairedAt: Date.now() });
+  }
+
   if (p === '/api/connect/qr' && method === 'GET') {
     if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
     if (!String(store.config.serviceBase || '').trim() && req.headers.host) {
       store.saveConfig({ serviceBase: 'http://' + req.headers.host });
     }
     const base = directBase(req);
+    const pair = pairing.issue(req.socket && req.socket.remoteAddress || '');
+    // 二维码只放一次性 pairToken（10 分钟、单次使用），不直接暴露 apiToken
     const payload = {
       v: 1,
       type: 'fnreader-connect',
       name: APPNAME,
       base,
-      token: apiToken(),
+      pairToken: pair.token,
+      expiresAt: pair.expiresAt,
       caps: ['search', 'books', 'progress', 'sources', 'ebook', 'tre'],
       at: Date.now(),
     };
-    return json(res, 200, { ok: true, base, payload: JSON.stringify(payload), text: base, version: APP_VERSION });
+    return json(res, 200, {
+      ok: true,
+      base,
+      payload: JSON.stringify(payload),
+      text: base,
+      pairToken: pair.token,
+      expiresAt: pair.expiresAt,
+      expiresIn: Math.round(pair.ttlMs / 1000),
+      version: APP_VERSION,
+    });
   }
 
   if (p === '/api/config' && method === 'POST') {
