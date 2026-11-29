@@ -3807,6 +3807,18 @@ async function route(req, res, url) {
         const curHash = tocHashOf(shelf.chapters);
         const incoming = String(searchParams.get('tocHash') || '').trim();
         if (!incoming || incoming === curHash) {
+          // 部分上传不能覆盖已有的完整版本（避免目录章节数回退）
+          if (searchParams.get('complete') === '0' && shelf.localMd && shelf.localMd.complete) {
+            try { deleteEbookEntry(entry.sha1, { file: true }); } catch { /* ignore */ }
+            return json(res, 200, {
+              ok: true,
+              skipped: true,
+              reason: 'complete-exists',
+              name: finalName,
+              sha1: shelf.localMd.sha1,
+              bind: { bound: true, reason: 'complete-exists', sha1: shelf.localMd.sha1 },
+            });
+          }
           shelf.localMd = {
             sha1: entry.sha1,
             name: entry.name,

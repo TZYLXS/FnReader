@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.9
+version=4.0.10
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=阅读器性能优化：章节 HTML 缓存（LRU 6）、无 Markdown 语法章节纯文本快路径 + 分片插入（首屏 80 段）、content-visibility、Markdown 文档风表格/列表/引用样式；代理 md 上传支持 bookUrl/tocHash/taskId/complete 按 TOC 绑定，正文优先本地 md、缺章回源
+changelog=代理 md 绑定保护：complete=0 的部分上传不再覆盖已有完整版本，返回 skipped/complete-exists，避免目录章节数回退
