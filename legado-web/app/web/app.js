@@ -1071,6 +1071,26 @@ async function renderDetail() {
   if (!b.intro) fetchIntro(true);
 }
 
+/** 搜索排序：书名与搜索词同名优先，命中部分关键词靠后 */
+function searchRelevance(name, key) {
+  const norm = (v) => String(v || '').toLowerCase().replace(/[\s《》"'“”‘’·:：\-—_（）()\[\]【】]/g, '');
+  const n = norm(name);
+  const k = norm(key);
+  if (!n || !k) return 4;
+  if (n === k) return 0;
+  if (n.startsWith(k)) return 1;
+  if (n.includes(k)) return 2;
+  if (k.includes(n)) return 3;
+  return 4;
+}
+
+function sortSearchResults(list, key) {
+  return list
+    .map((b, i) => ({ b, i, r: searchRelevance(b.name, key) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.b);
+}
+
 function renderSearchResults() {
   const box = $('#results');
   if (!box) return;
@@ -1220,6 +1240,7 @@ function startSearch(key, opts = {}) {
       const fresh = msg.books.filter((b) => !state.search.results.some((x) => x.bookUrl === b.bookUrl));
       if (msg.via === 'phone') fresh.forEach((b) => (b.viaPhone = true));
       state.search.results.push(...fresh);
+      state.search.results = sortSearchResults(state.search.results, state.search.key || key);
       renderSearchResults();
     } else if (msg.type === 'source-done') {
       if (msg.cachedTotal) state.search.cachedTotal = msg.cachedTotal;
@@ -1293,17 +1314,24 @@ async function ensurePages(sha1, onProgress) {
 
 async function openReader(bookUrl, wantTitle) {
   if (!bookUrl) return (location.hash = '#/shelf');
+  let book = null;
   view.innerHTML = `<div class="reader"><div class="empty"><span class="spinner"></span> 正在打开…</div></div>`;
   try {
     if (!Array.isArray(state.books) || !state.books.length) await loadBooks();
-    let book = state.books.find((b) => b.bookUrl === bookUrl);
+    book = state.books.find((b) => b.bookUrl === bookUrl);
     if (!book) {
       await loadBooks();
       book = state.books.find((b) => b.bookUrl === bookUrl);
     }
     if (!book) throw new Error('书籍不在书架中');
     let { chapters } = await api('/toc?url=' + encodeURIComponent(bookUrl));
-    if (!chapters || !chapters.length) throw new Error('目录为空');
+    if (!chapters || !chapters.length) {
+      // 目录为空：保留阅读器外壳（静态 UI），中间区域显示提示 + 换源
+      state.reader = { book, chapters: [], index: 0, pageMode: false };
+      renderReaderShell();
+      showReaderError('目录为空，可能书源规则不匹配或者站点改版', book, true);
+      return;
+    }
     book.chapters = chapters;
     book.totalChapterNum = chapters.length;
 
@@ -1348,8 +1376,37 @@ async function openReader(bookUrl, wantTitle) {
     renderReaderShell();
     await loadChapter(state.reader.index);
   } catch (e) {
-    view.innerHTML = `<div class="reader"><div class="empty">打开失败：${esc(e.message)}<br /><br /><a class="btn" href="#/shelf">返回书架</a></div></div>`;
+    if (book) {
+      state.reader = { book, chapters: [], index: 0, pageMode: false };
+      renderReaderShell();
+      showReaderError('打开失败：' + (e.message || e), book, false);
+    } else {
+      view.innerHTML = `<div class="reader"><div class="empty">打开失败：${esc(e.message)}<br /><br />
+        <button class="btn primary" id="err-switch">换源</button>
+        <a class="btn" href="#/shelf">返回书架</a></div></div>`;
+      const btn = $('#err-switch');
+      if (btn) btn.onclick = () => toast('书籍不在书架中，无法换源');
+    }
   }
+}
+
+/** 阅读器中间内容区的错误态：静态头部/底部保持，仅中间区域变化 */
+function showReaderError(message, book, fromToc) {
+  const article = $('#article');
+  if (!article) return;
+  article.innerHTML = `<div class="reader-error">
+    <div class="hint">${esc(message)}</div>
+    <div class="reader-error-actions">
+      <button class="btn primary" id="re-switch">换源</button>
+      ${fromToc ? '<button class="btn" id="re-retry">重试</button>' : ''}
+      <a class="btn" href="#/shelf">返回书架</a>
+    </div>
+    <div class="reader-error-tip">换源会按书名重新搜索其它书源，并尽量保留当前阅读进度。</div>
+  </div>`;
+  const sw = $('#re-switch');
+  if (sw) sw.onclick = () => openSwitchSource(book);
+  const retry = $('#re-retry');
+  if (retry) retry.onclick = () => openReader(book.bookUrl);
 }
 
 function renderReaderShell() {
@@ -1661,16 +1718,17 @@ function saveProgress() {
   }, 600);
 }
 
-async function openSwitchSource() {
+async function openSwitchSource(srcBook) {
   const r = state.reader;
-  if (!r) return;
+  const book = srcBook || (r && r.book);
+  if (!book) return;
+  const curTitle = r && r.chapters && r.chapters[r.index] ? r.chapters[r.index].title : '';
   const modal = $('#modal');
   const box = $('#modal-box');
-  const curTitle = r.chapters[r.index] ? r.chapters[r.index].title : '';
   box.innerHTML = `
     <h3 style="margin-bottom:6px">换源</h3>
     <div class="desc" style="font-size:12px;color:var(--text-2);margin-bottom:10px">
-      按书名「${esc(r.book.name)}」重新搜索，当前进度：${esc(curTitle)}
+      按书名「${esc(book.name)}」重新搜索，当前进度：${esc(curTitle || '未开始')}
     </div>
     <div id="switch-list" style="max-height:56vh;overflow:auto"><div class="empty"><span class="spinner"></span> 搜索中…</div></div>
     <div class="modal-actions"><button class="btn" id="switch-close">关闭</button></div>`;
@@ -1684,7 +1742,7 @@ async function openSwitchSource() {
   let data;
   try {
     data = await api(
-      `/switch-source?name=${encodeURIComponent(r.book.name)}&exclude=${encodeURIComponent(r.book.bookUrl)}&limit=10`
+      `/switch-source?name=${encodeURIComponent(book.name)}&exclude=${encodeURIComponent(book.bookUrl)}&limit=10`
     );
   } catch (e) {
     $('#switch-list').innerHTML = `<div class="empty">搜索失败：${esc(e.message)}</div>`;
@@ -1719,7 +1777,7 @@ async function openSwitchSource() {
     btn.disabled = true;
     btn.textContent = '切换中…';
     try {
-      await api('/books/switch', { method: 'POST', body: { fromUrl: r.book.bookUrl, book: b } });
+      await api('/books/switch', { method: 'POST', body: { fromUrl: book.bookUrl, book: b } });
       await loadBooks();
       close();
       location.hash =

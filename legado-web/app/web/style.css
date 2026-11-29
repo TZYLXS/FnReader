@@ -1992,3 +1992,9 @@ html[data-theme='amazon'] { scrollbar-gutter: stable; }
 .dev-score small { font-size: 10px; font-weight: 500; margin-left: 1px; }
 .dev-score.high { color: #0a7c3a; background: rgba(52, 199, 89, 0.14); }
 .dev-score.low { color: #b26a00; background: rgba(255, 159, 10, 0.14); }
+
+/* 阅读器中间区域错误态（头部/底部保持静态） */
+.reader-error { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 12vh 8px 8px; text-align: center; }
+.reader-error .hint { font-size: 15px; color: var(--text); line-height: 1.7; max-width: 520px; }
+.reader-error-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.reader-error-tip { font-size: 12px; color: var(--text-2); max-width: 460px; line-height: 1.6; }

@@ -1763,7 +1763,22 @@ async function mobileSearch(key, group, limit) {
       out.push(mobileBook({ ...b, chapters: [] }));
     }
   }
-  return out;
+  // 书名与搜索词同名优先，命中部分关键词靠后（稳定排序）
+  const norm = (v) => String(v || '').toLowerCase().replace(/[\s《》"'“”‘’·:：\-—_（）()\[\]【】]/g, '');
+  const nk = norm(key);
+  const score = (b) => {
+    const n = norm(b.name);
+    if (!n || !nk) return 4;
+    if (n === nk) return 0;
+    if (n.startsWith(nk)) return 1;
+    if (n.includes(nk)) return 2;
+    if (nk.includes(n)) return 3;
+    return 4;
+  };
+  return out
+    .map((b, i) => ({ b, i, r: score(b) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.b);
 }
 
 /** 书架去重：同名同作者只留一条（章数多的优先），其余来源记进 altOrigins */

@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.5
+version=4.0.7
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=服务端内置 .nb → Markdown：支持 FnParse FNBK1 容器，上传/扫描 .nb 自动转 md 并本地分章，不再依赖大屏端转换
+changelog=搜索排序修复：书名与搜索词完全同名/前缀优先，包含关键词其次，部分命中靠后（网页流式结果与手机搜索结果同规则）；阅读页目录为空/书源失效保留外壳与换源按钮（合并 4.0.6）
