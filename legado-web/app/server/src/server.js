@@ -4559,8 +4559,16 @@ function saveCover(target, buf, mime) {
   if (p === '/api/tre/discover' && method === 'GET') {
     if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
     // 同时扫描本地 /24 与历史发现；最多 12 秒
+    // 软总线在线设备会报 model=windows/tre@ip:port：直接作为候选，省去扫网段
+    const extraUrls = [];
+    try {
+      for (const d of remote.listDevices()) {
+        const m = String(d.model || '').match(/tre@([^\s:]+):(\d+)/i);
+        if (m) extraUrls.push(`http://${m[1]}:${m[2]}`);
+      }
+    } catch { /* ignore */ }
     const r = await Promise.race([
-      treDiscover.discover(store.config, { timeout: 900, concurrency: 64, deadline: 9000 }),
+      treDiscover.discover(store.config, { timeout: 900, concurrency: 64, deadline: 9000, extraUrls }),
       new Promise((resolve) => setTimeout(() => resolve({ devices: [], scanned: 0, timeout: true, at: Date.now() }), 15000)),
     ]);
     const devices = (r.devices || []).map((d) => ({ url: d.url, version: d.version, formats: d.formats, latency: d.latency }));
@@ -4678,6 +4686,15 @@ function saveCover(target, buf, mime) {
       usage: busUsage,
       high: require('./busweights').HIGH_SCORE,
     });
+  }
+
+  // 手动移除软总线设备（清理历史脏记录）
+  if (p === '/api/bus/device' && (method === 'POST' || method === 'DELETE')) {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    const id = String(searchParams.get('id') || (method === 'POST' ? ((await readJson(req).catch(() => ({}))).id || '') : '')).trim();
+    if (!id) return json(res, 400, { error: '缺少 id' });
+    const ok = remote.removeDevice(id);
+    return json(res, ok ? 200 : 404, { ok, id });
   }
 
   if (p === '/api/bus/toggle' && method === 'POST') {

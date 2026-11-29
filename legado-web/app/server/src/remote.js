@@ -23,6 +23,7 @@ const LOCK_MS = 30000; // 领任务后锁定 30 秒，超时可被其它设备�
 const DONE_TTL = 300000; // 完成记录保留 5 分钟
 const WAIT_MS = 20000;
 const MAX_AGE = 120000;
+const DEVICE_STALE_MS = 24 * 3600 * 1000; // 24 小时没心跳的设备自动剔除，避免历史脏记录堆积
 
 const { classOf } = weights;
 
@@ -110,6 +111,17 @@ function purge() {
   for (const [id, rec] of done) {
     if (now - rec.at > DONE_TTL) done.delete(id);
   }
+  // 长期离线的设备（如早期固定 ID 遗留）自动移出设备表
+  for (const [id, d] of devices) {
+    if (now - (d.lastSeen || 0) > DEVICE_STALE_MS && !d.inflight) devices.delete(id);
+  }
+}
+
+/** 手动移除设备（调试/清理历史记录） */
+function removeDevice(id) {
+  const key = String(id || '');
+  if (!key) return false;
+  return devices.delete(key);
 }
 
 function releaseJob(job) {
@@ -360,5 +372,5 @@ function stats() {
 
 module.exports = {
   request, create, abandon, pending, complete, stats, hello, touch, bumpHandled, debugSnapshot,
-  listDevices, setEnabled, isDebugDevice, classOf,
+  listDevices, setEnabled, removeDevice, isDebugDevice, classOf,
 };

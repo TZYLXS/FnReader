@@ -26,11 +26,12 @@ function lanSubnets() {
   return [...out];
 }
 
-function candidates(cfg) {
+function candidates(cfg, extraUrls = []) {
   const urls = new Set();
   const add = (u) => { const n = normalize(u); if (n) urls.add(n); };
   add(cfg && cfg.treClientUrl);
   for (const d of (cfg && cfg.treDiscovered) || []) add(d && d.url);
+  for (const u of extraUrls || []) add(u);
   add('http://127.0.0.1:8790');
   for (const prefix of lanSubnets()) {
     for (let i = 1; i <= 254; i++) urls.add(`http://${prefix}.${i}:8790`);
@@ -57,7 +58,7 @@ async function probe(url, timeout = 1200) {
 
 /** 并发探测所有候选，返回可达的 TRE 列表（按延迟升序） */
 async function discover(cfg, opts = {}) {
-  const list = candidates(cfg);
+  const list = candidates(cfg, opts.extraUrls || []);
   const concurrency = Math.max(1, Math.min(64, Number(opts.concurrency) || 32));
   const timeout = Math.max(300, Math.min(5000, Number(opts.timeout) || 1200));
   const found = [];

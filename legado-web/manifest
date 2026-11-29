@@ -1,5 +1,5 @@
 appname=legado-web
-version=3.4.7
+version=3.4.8
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=修复电子书扫描误清理：扫描根目录本身位于 downloads/ebook 时，不再把根目录内的条目当误收录清掉，避免已 complete 的书每轮被删除→重新登记→重复下发 TRE 解析
+changelog=软总线设备清理：24 小时无心跳自动剔除 + POST /api/bus/device 手动移除；TRE 自动发现增加软总线设备 model（windows/tre@ip:port）候选，已连上的解析端无需扫网段
