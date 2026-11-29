@@ -2621,6 +2621,81 @@ async function showChangelog() {
 }
 
 /* ---------------- 设置 ---------------- */
+/* 设置页：Chrome 风格左导航 + 卡片列表 */
+function layoutSettingsPage(root) {
+  if (!root) return;
+  const sections = [...root.querySelectorAll(':scope > .section')];
+  if (!sections.length) return;
+  const icons = {
+    阅读: '📖', 书源与规则: '🧩', 引擎与解析: '⚙️', 手机接入: '📱', 账号接入: '👤',
+    下载: '⬇️', 数据: '🗂️', 版本更新: '🔄', 关于: 'ℹ️',
+  };
+  const layout = document.createElement('div');
+  layout.className = 'settings-layout';
+  const nav = document.createElement('aside');
+  nav.className = 'settings-nav';
+  const items = [];
+  sections.forEach((sec, i) => {
+    const h = sec.querySelector('h3');
+    const title = h ? h.textContent.trim() : '设置 ' + (i + 1);
+    sec.classList.add('settings-card');
+    sec.id = 'set-sec-' + i;
+    items.push({ id: sec.id, title });
+  });
+  nav.innerHTML =
+    '<div class="settings-search"><input id="set-filter" placeholder="搜索设置" autocomplete="off" /></div>' +
+    items
+      .map(
+        (it, i) =>
+          `<a class="settings-nav-item ${i === 0 ? 'on' : ''}" href="#${it.id}" data-target="${it.id}"><span class="ico">${icons[it.title] || '•'}</span><span>${esc(it.title)}</span></a>`
+      )
+      .join('');
+  const pane = document.createElement('div');
+  pane.className = 'settings-pane';
+  for (const sec of sections) pane.appendChild(sec);
+  layout.appendChild(nav);
+  layout.appendChild(pane);
+  root.innerHTML = '';
+  root.appendChild(layout);
+
+  const links = [...nav.querySelectorAll('.settings-nav-item')];
+  links.forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const target = document.getElementById(a.dataset.target);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      links.forEach((x) => x.classList.toggle('on', x === a));
+    };
+  });
+  const filter = nav.querySelector('#set-filter');
+  if (filter) {
+    filter.oninput = () => {
+      const q = filter.value.trim().toLowerCase();
+      sections.forEach((sec, i) => {
+        const hit = !q || sec.textContent.toLowerCase().includes(q);
+        sec.style.display = hit ? '' : 'none';
+        const link = links[i];
+        if (link) link.style.display = hit ? '' : 'none';
+      });
+    };
+  }
+  // 滚动时高亮当前卡片
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          const id = en.target.id;
+          links.forEach((x) => x.classList.toggle('on', x.dataset.target === id));
+          break;
+        }
+      },
+      { rootMargin: '-20% 0px -65% 0px', threshold: 0 }
+    );
+    sections.forEach((sec) => io.observe(sec));
+  }
+}
+
 async function renderSettings() {
   // 支持 #/settings?log=1 直接打开更新日志
   if (parseHash().params.get('log') === '1') setTimeout(() => showChangelog(), 300);
@@ -2680,11 +2755,16 @@ async function renderSettings() {
         <div class="row"><div class="label">TRE 代理解析<div class="desc">EPUB / MOBI 交给在线设备解析（关闭则只用本机）</div></div>
           <div class="switch ${cfg.treProxy !== false ? 'on' : ''}" id="sw-tre-proxy"></div></div>
         <div class="row row-stack">
-          <div class="label">TRE 解析服务<div class="desc">FnParse 地址，如 http://10.5.4.194:8790；留空走本机/手机</div></div>
+          <div class="label">TRE 解析服务<div class="desc" id="tre-status">自动探测中…</div></div>
           <div class="acc-controls">
-            <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="http://10.5.4.194:8790" style="flex:1;min-width:180px" />
-            <button class="btn" id="test-tre" style="padding:5px 10px;font-size:12px">测试</button>
+            <button class="btn" id="tre-scan" style="padding:6px 12px;font-size:12px">自动探测</button>
+            <button class="btn ghost" id="tre-auto" style="padding:6px 10px;font-size:12px">恢复自动</button>
           </div>
+        </div>
+        <div id="tre-devices" class="tre-devices"><div class="tre-empty">正在扫描局域网 8790 端口…</div></div>
+        <div class="row row-stack">
+          <div class="label">手动地址（可选）<div class="desc">不填则使用自动发现的第一台；填写后优先手动地址</div></div>
+          <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="留空自动发现，或填 http://10.5.4.194:8790" />
         </div>
         <div class="row row-stack">
           <div class="label">服务端可达地址<div class="desc">FnParse 回传用，必须它可访问（不能填 127.0.0.1）</div></div>
@@ -2823,6 +2903,7 @@ async function renderSettings() {
       
       </div>`;
 
+    layoutSettingsPage($('#settings-body'));
     const helpRow = $('#open-help');
     if (helpRow) helpRow.onclick = () => showHelp(true);
     const logVer = $('#log-row-ver');
@@ -3401,21 +3482,65 @@ async function renderSettings() {
           treClientStaleMin: Number(treStale && treStale.value) || 15,
         } }).catch(() => {});
         [treUrl, treBase, treToken, treStale].forEach((el) => { if (el) el.onchange = saveTre; });
-        const testTre = $('#test-tre');
-        if (testTre)
-          testTre.onclick = async () => {
+        const renderTreDevices = (devices) => {
+          const box = $('#tre-devices');
+          const status = $('#tre-status');
+          if (!box) return;
+          if (!devices.length) {
+            box.innerHTML = '<div class="tre-empty">未发现 TRE 解析端（检查 FnParse 是否监听 0.0.0.0:8790 与防火墙）</div>';
+            if (status) status.textContent = '未发现，可填写手动地址';
+            return;
+          }
+          const active = (treUrl && treUrl.value || '').trim();
+          box.innerHTML = devices.map((d, i) => `
+            <div class="tre-dev ${active && d.url === active ? 'on' : ''}" data-url="${esc(d.url)}">
+              <div class="tre-main">
+                <b>${esc(d.url)}</b>
+                <span>${esc(d.version || '')}${d.formats && d.formats.length ? ' · ' + esc(d.formats.join('/')) : ''} · ${d.latency != null ? d.latency + ' ms' : ''}</span>
+              </div>
+              <button class="btn ghost" data-use="${i}" style="padding:5px 8px;font-size:12px">${active && d.url === active ? '当前' : '使用'}</button>
+            </div>`).join('');
+          if (status) status.textContent = `发现 ${devices.length} 台` + (active ? `，手动指定 ${active}` : '，自动使用第一台');
+          box.querySelectorAll('[data-use]').forEach((btn) => {
+            btn.onclick = async () => {
+              const dev = devices[Number(btn.dataset.use)];
+              if (!dev) return;
+              if (treUrl) treUrl.value = dev.url;
+              await saveTre();
+              box.querySelectorAll('.tre-dev').forEach((el) => el.classList.toggle('on', el.dataset.url === dev.url));
+              toast('已使用 ' + dev.url);
+            };
+          });
+        };
+        const scanTre = async () => {
+          const box = $('#tre-devices');
+          const status = $('#tre-status');
+          const btn = $('#tre-scan');
+          if (status) status.textContent = '正在扫描局域网 8790 端口…';
+          if (box) box.innerHTML = '<div class="tre-empty">扫描中…（约 3–12 秒）</div>';
+          if (btn) btn.disabled = true;
+          try {
+            const r = await api('/tre/discover');
+            renderTreDevices((r && r.devices) || []);
+          } catch (e) {
+            if (box) box.innerHTML = `<div class="tre-empty">探测失败：${esc(e.message)}</div>`;
+            if (status) status.textContent = '探测失败';
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        };
+        const scanBtn = $('#tre-scan');
+        if (scanBtn) scanBtn.onclick = scanTre;
+        const autoBtn = $('#tre-auto');
+        if (autoBtn)
+          autoBtn.onclick = async () => {
+            if (treUrl) treUrl.value = '';
             await saveTre();
-            testTre.disabled = true;
-            try {
-              const r = await api('/tre/health');
-              if (r && r.ok) toast(`TRE 可用：${r.version || ''} ${Array.isArray(r.formats) ? r.formats.join('/') : ''}`);
-              else toast('TRE 不可用：' + ((r && r.error) || '未知错误'));
-            } catch (e) {
-              toast('TRE 不可用：' + e.message);
-            } finally {
-              testTre.disabled = false;
-            }
+            await scanTre();
+            toast('已恢复自动发现');
           };
+        // 没有手动地址时自动探测一次
+        if (!(treUrl && treUrl.value)) setTimeout(scanTre, 300);
         const sel2 = $('#set-ebook-mode');
         if (sel2) sel2.value = es.mode || 'proxy';
         const tip2 = $('#stat-ebook-mode');

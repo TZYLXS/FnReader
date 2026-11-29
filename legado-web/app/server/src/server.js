@@ -1393,6 +1393,7 @@ function apiToken() {
 const ebookStore = require('./ebook/store');
 const ebookScan = require('./ebook/scan');
 const ebookBus = require('./ebook/bus');
+const treDiscover = require('./ebook/tre');
 const ebookRender = require('./ebook/render');
 const ebookLocal = require('./ebook/local');
 const ebookPages = require('./ebook/pdfpages');
@@ -4554,20 +4555,42 @@ function saveCover(target, buf, mime) {
   }
 
   // 规则引擎切换：Node（内置）/ Python（规则解析）/ Java 21（TOC 后处理）
+  // TRE（FnParse）：自动发现局域网里的解析端
+  if (p === '/api/tre/discover' && method === 'GET') {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    // 同时扫描本地 /24 与历史发现；最多 12 秒
+    const r = await Promise.race([
+      treDiscover.discover(store.config, { timeout: 900, concurrency: 64, deadline: 9000 }),
+      new Promise((resolve) => setTimeout(() => resolve({ devices: [], scanned: 0, timeout: true, at: Date.now() }), 15000)),
+    ]);
+    const devices = (r.devices || []).map((d) => ({ url: d.url, version: d.version, formats: d.formats, latency: d.latency }));
+    if (devices.length) {
+      store.saveConfig({ treDiscovered: devices.map((d) => ({ url: d.url, version: d.version, at: Date.now() })) });
+    }
+    return json(res, 200, { ok: devices.length > 0, devices, scanned: r.scanned || 0, timeout: !!r.timeout, active: treDiscover.activeUrl(store.config) });
+  }
+
   // TRE（FnParse）连通性探测：服务端代理请求，避免浏览器跨域
   if (p === '/api/tre/health' && method === 'GET') {
     if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
-    const base = String(store.config.treClientUrl || '').trim().replace(/\/+$/, '');
-    if (!base) return json(res, 200, { ok: false, error: '未配置 TRE 解析服务地址' });
+    let base = treDiscover.activeUrl(store.config);
+    if (!base) {
+      const r = await treDiscover.discover(store.config, { timeout: 1000, concurrency: 48 }).catch(() => ({ devices: [] }));
+      if (r.devices && r.devices.length) {
+        store.saveConfig({ treDiscovered: r.devices.map((d) => ({ url: d.url, version: d.version, at: Date.now() })) });
+        base = treDiscover.activeUrl(store.config);
+      }
+    }
+    if (!base) return json(res, 200, { ok: false, error: '未发现 TRE 解析端（可手动填写地址或检查 8790 端口）' });
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ac ? setTimeout(() => ac.abort(), 6000) : null;
     try {
       const r = await fetch(base + '/api/win/tre/health', { signal: ac ? ac.signal : undefined });
       const body = await r.json().catch(() => ({}));
-      if (!r.ok) return json(res, 200, { ok: false, error: body.error || ('HTTP ' + r.status), raw: body });
-      return json(res, 200, { ok: body.ok !== false, ...body });
+      if (!r.ok) return json(res, 200, { ok: false, error: body.error || ('HTTP ' + r.status), url: base, raw: body });
+      return json(res, 200, { ok: body.ok !== false, url: base, ...body });
     } catch (e) {
-      return json(res, 200, { ok: false, error: '连接失败：' + String(e.message || e) });
+      return json(res, 200, { ok: false, error: '连接失败：' + String(e.message || e), url: base });
     } finally {
       if (timer) clearTimeout(timer);
     }
