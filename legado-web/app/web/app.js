@@ -2754,29 +2754,6 @@ async function renderSettings() {
           <div class="switch" id="sw-pymode"></div></div>
         <div class="row"><div class="label">TRE 代理解析<div class="desc">EPUB / MOBI 交给在线设备解析（关闭则只用本机）</div></div>
           <div class="switch ${cfg.treProxy !== false ? 'on' : ''}" id="sw-tre-proxy"></div></div>
-        <div class="row row-stack">
-          <div class="label">TRE 解析服务<div class="desc" id="tre-status">自动探测中…</div></div>
-          <div class="acc-controls">
-            <button class="btn" id="tre-scan" style="padding:6px 12px;font-size:12px">自动探测</button>
-            <button class="btn ghost" id="tre-auto" style="padding:6px 10px;font-size:12px">恢复自动</button>
-          </div>
-        </div>
-        <div id="tre-devices" class="tre-devices"><div class="tre-empty">正在扫描局域网 8790 端口…</div></div>
-        <div class="row row-stack">
-          <div class="label">手动地址（可选）<div class="desc">不填则使用自动发现的第一台；填写后优先手动地址</div></div>
-          <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="留空自动发现，或填 http://10.5.4.194:8790" />
-        </div>
-        <div class="row row-stack">
-          <div class="label">服务端可达地址<div class="desc">FnParse 回传用，必须它可访问（不能填 127.0.0.1）</div></div>
-          <input type="text" id="set-tre-base" value="${esc(cfg.serviceBase || '')}" placeholder="http://10.5.4.70:1123" />
-        </div>
-        <div class="row row-stack">
-          <div class="label">TRE 令牌<div class="desc">留空沿用访问令牌</div></div>
-          <input type="password" id="set-tre-token" value="${esc(cfg.treClientToken || '')}" placeholder="留空沿用 apiToken" />
-        </div>
-        <div class="row"><div class="label">TRE 超时回落<div class="desc">分钟无分片则回落本机解析</div></div>
-          <input type="number" id="set-tre-stale" min="1" max="120" value="${Number(cfg.treClientStaleMin) || 15}" style="width:72px" />
-        </div>
         <div class="row"><div class="label">电子书解析<div class="desc" id="stat-ebook-mode">-</div></div>
           <select id="set-ebook-mode" style="max-width:46%;font-size:12px">
             <option value="proxy">代理解析（手机优先）</option>
@@ -2824,6 +2801,38 @@ async function renderSettings() {
           </div>
           <button class="btn" id="copy-ipv6-alts">复制</button>
         </div>
+        <div class="row row-addr">
+          <div class="addr-main">
+            <div class="label">扫码接入</div>
+            <div class="desc">生成二维码，手机 App 扫码自动填入地址与令牌</div>
+          </div>
+          <button class="btn" id="qr-connect">显示二维码</button>
+        </div>
+        <div class="row row-stack">
+          <div class="label">TRE 解析服务<div class="desc" id="tre-status">自动探测中…</div></div>
+          <div class="acc-controls">
+            <button class="btn" id="tre-scan" style="padding:6px 12px;font-size:12px">自动探测</button>
+            <button class="btn ghost" id="tre-auto" style="padding:6px 10px;font-size:12px">恢复自动</button>
+          </div>
+        </div>
+        <div id="tre-devices" class="tre-devices"><div class="tre-empty">正在扫描局域网 8790 端口…</div></div>
+        <div class="row row-stack">
+          <div class="label">手动地址（可选）<div class="desc">不填则使用自动发现的第一台；填写后优先手动地址</div></div>
+          <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="留空自动发现，或填 http://10.5.4.194:8790" />
+        </div>
+        <div class="row row-stack">
+          <div class="label">服务端可达地址<div class="desc">FnParse 回传用，必须它可访问（不能填 127.0.0.1）</div></div>
+          <input type="text" id="set-tre-base" value="${esc(cfg.serviceBase || '')}" placeholder="http://10.5.4.70:1123" />
+        </div>
+          <input type="password" id="set-tre-token" value="${esc(cfg.treClientToken || '')}" placeholder="留空沿用 apiToken" />
+        </div>
+        <div class="row"><div class="label">TRE 超时回落<div class="desc">分钟无分片则回落本机解析</div></div>
+          <input type="number" id="set-tre-stale" min="1" max="120" value="${Number(cfg.treClientStaleMin) || 15}" style="width:72px" />
+        </div>
+        <details class="dev-fold" id="dev-fold">
+          <summary><span>解析设备与评分</span><span class="desc">评分由服务端计算，实时同步</span></summary>
+          <div id="dev-list" class="dev-list"><div class="tre-empty">加载中…</div></div>
+        </details>
         <div class="row"><div class="label">访问令牌<div class="desc" id="api-token" style="word-break:break-all">-</div></div>
           <button class="btn" id="copy-token" style="padding:5px 10px;font-size:12px">复制</button>
           <button class="btn ghost" id="reset-token" style="padding:5px 8px;font-size:12px;color:var(--danger)">重置</button></div>
@@ -3541,6 +3550,71 @@ async function renderSettings() {
           };
         // 没有手动地址时自动探测一次
         if (!(treUrl && treUrl.value)) setTimeout(scanTre, 300);
+
+        // 解析设备列表（折叠）：显示服务端评分
+        const renderDevices = async () => {
+          const box = $('#dev-list');
+          if (!box) return;
+          try {
+            const r = await api('/bus');
+            const list = (r && r.devices) || [];
+            if (!list.length) { box.innerHTML = '<div class="tre-empty">暂无设备</div>'; return; }
+            const groups = [
+              ['解析端 (TRE)', (d) => /tre@/i.test(String(d.model || ''))],
+              ['在线手机', (d) => d.online && !/tre@/i.test(String(d.model || ''))],
+              ['离线', (d) => !d.online],
+            ];
+            box.innerHTML = groups.map(([title, fn]) => {
+              const arr = list.filter(fn);
+              if (!arr.length) return '';
+              return `<div class="dev-group"><h4>${esc(title)} · ${arr.length}</h4>` + arr.map((d) => {
+                const c = d.counts || {};
+                const score = Number(d.score) || 0;
+                const cls = score >= 55 ? 'high' : 'low';
+                return `<div class="dev-row">
+                  <div class="dev-main"><b>${esc(d.name || d.id)}</b>
+                    <span>${esc(d.model || '')}${d.version ? ' · ' + esc(d.version) : ''} · 处理 ${Number(d.handled) || 0}</span>
+                    <span class="dev-counts">TOC ${c.toc || 0} · 搜索 ${c.search || 0} · 正文 ${c.content || 0}</span>
+                  </div>
+                  <div class="dev-score ${cls}" title="服务端评分">${score}<small>分</small></div>
+                </div>`;
+              }).join('') + '</div>';
+            }).join('');
+          } catch (e) {
+            box.innerHTML = `<div class="tre-empty">读取设备失败：${esc(e.message)}</div>`;
+          }
+        };
+        renderDevices();
+        const fold = $('#dev-fold');
+        if (fold) fold.addEventListener('toggle', () => { if (fold.open) renderDevices(); });
+
+        // 扫码接入
+        const qrBtn = $('#qr-connect');
+        if (qrBtn)
+          qrBtn.onclick = async () => {
+            const modal = $('#modal');
+            const box = $('#modal-box');
+            try {
+              const r = await api('/connect/qr');
+              let svg = '';
+              try {
+                const qr = qrcode(0, 'M');
+                qr.addData(r.payload);
+                qr.make();
+                svg = qr.createSvgTag({ cellSize: 4, margin: 8 });
+              } catch (e) {
+                svg = '';
+              }
+              box.innerHTML = `<h3>扫码接入</h3>
+                <div style="text-align:center;padding:8px 0">${svg || '<div class="desc">二维码生成失败</div>'}</div>
+                <div class="desc" style="word-break:break-all;font-size:12px">${esc(r.text || r.base || '')}</div>
+                <div class="modal-actions"><button class="btn primary" id="modal-close">关闭</button></div>`;
+              modal.classList.remove('hidden');
+              $('#modal-close').onclick = () => modal.classList.add('hidden');
+            } catch (e) {
+              toast('获取接入信息失败：' + e.message);
+            }
+          };
         const sel2 = $('#set-ebook-mode');
         if (sel2) sel2.value = es.mode || 'proxy';
         const tip2 = $('#stat-ebook-mode');

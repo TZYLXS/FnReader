@@ -1277,3 +1277,31 @@ GET /api/m/sources.json      X-Api-Token: …
 - `paragraphs`：段落数组，元素为 `{k:'p', t:'...'}` 或 `{k:'img', t:'/api/...'}`，保持兼容
 - `markdown`：同一章按 Markdown 拼接的文本（段落之间空行，图片为 `![原页](/api/...)`）
 - 阅读页默认按 Markdown 渲染；旧客户端忽略该字段不受影响
+
+### 17.9 扫码接入（4.0.0+）
+
+`GET /api/connect/qr`（头 `X-Api-Token` 或 `?token=`）返回：
+
+```json
+{
+  "ok": true,
+  "base": "http://10.5.4.70:1122",
+  "version": "4.0.0",
+  "text": "http://10.5.4.70:1122",
+  "payload": "{\"v\":1,\"type\":\"fnreader-connect\",\"name\":\"legado-web\",\"base\":\"http://10.5.4.70:1122\",\"token\":\"<apiToken>\",\"caps\":[\"search\",\"books\",\"progress\",\"sources\",\"ebook\",\"tre\"],\"at\":1796000000000}"
+}
+```
+
+二维码内容就是 `payload`（JSON 字符串），约定字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `v` | 协议版本，当前 1 |
+| `type` | 固定 `fnreader-connect` |
+| `name` | 服务端应用名 |
+| `base` | 服务端可达地址（含端口） |
+| `token` | 访问令牌 |
+| `caps` | 能力列表：search/books/progress/sources/ebook/tre |
+| `at` | 生成时间（毫秒，仅提示用） |
+
+App 扫码后解析 `payload`，把 `base` + `token` 写入接入配置即可；二维码由网页端用本地 `qrcode.min.js` 生成，不依赖外网。

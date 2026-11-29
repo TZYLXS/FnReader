@@ -79,10 +79,11 @@ function listDevices() {
   const now = Date.now();
   return [...devices.values()]
     .map((d) => {
-      // 隐藏性能分与内部统计：对外只保留设备身份与在线状态
-      const { score, ok, fail, totalMs, samples, inflight, lockedBy, lastResultAt, caps, classes, ...pub } = d;
+      // 内部统计不对外；评分仍由服务端计算，但对设备列表可见
+      const { ok, fail, totalMs, samples, inflight, lockedBy, lastResultAt, caps, classes, ...pub } = d;
       return {
         ...pub,
+        score: Math.round(Number(d.score) || 0),
         online: now - d.lastSeen < ONLINE_MS,
         idle: Math.round((now - d.lastSeen) / 1000),
       };

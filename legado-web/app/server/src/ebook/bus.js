@@ -38,6 +38,9 @@ function pumpLocal(ctx) {
         try {
           const r = local.parseLocal(ctx.dataDir, entry);
           jobsBySha.delete(entry.sha1);
+          try {
+            if (ctx.db) ctx.db.recordBookMd({ sha1: entry.sha1, format: entry.format, sourcePath: entry.file || '', chapters: r.chapters, chars: r.chars });
+          } catch { /* ignore */ }
           ctx.log && ctx.log(`[ebook] 本地解析完成 ${entry.name} 章=${r.chapters} 来源=${task.reason}`);
           lastError = null;
           break;

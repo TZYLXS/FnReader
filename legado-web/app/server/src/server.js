@@ -6,6 +6,7 @@ const os = require('node:os');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const store = require('./store');
+const db = require('./db');
 const diskCache = require('./cache');
 
 // ---- 运行日志环形缓冲：导出日志给外部模型定位问题 ----
@@ -786,6 +787,7 @@ async function handleSearchSSE(req, res, params) {
     if (closed) return;
     closed = true;
     const picked = Math.min(cursor, sources.length);
+    try { db.recordSearch(key, found, 'web'); } catch { /* ignore */ }
     send({
       type: 'done',
       found,
@@ -1405,6 +1407,7 @@ const ebookCtx = {
   remote,
   token: () => apiToken(),
   log: (...args) => console.log(...args),
+  db,
   afterScan: async () => {
     const off = ebookBus.ebookMode(store.config) === 'off';
     if (off) return linkLocalEbooksToShelf();
@@ -1435,7 +1438,7 @@ function checkUploadToken(req, url) {
   return !!t && t === uploadToken();
 }
 
-const UPLOAD_FORMATS = { '.pdf': 'pdf', '.mobi': 'mobi', '.prc': 'mobi', '.azw': 'mobi', '.azw3': 'mobi', '.epub': 'epub', '.txt': 'txt' };
+const UPLOAD_FORMATS = { '.pdf': 'pdf', '.mobi': 'mobi', '.prc': 'mobi', '.azw': 'mobi', '.azw3': 'mobi', '.epub': 'epub', '.txt': 'txt', '.md': 'md', '.markdown': 'md' };
 
 function checkApiToken(req, url) {
   const t = req.headers['x-api-token'] || url.searchParams.get('token');
@@ -3494,6 +3497,12 @@ async function route(req, res, url) {
       const status = code === 'too-large' ? 413 : code === 'sha1' ? 409 : 400;
       return json(res, status, { error: String((e && e.message) || e), code: code || '' });
     }
+    if (r && r.done) {
+      try {
+        db.recordBookMd({ sha1, format: entry.format, sourcePath: entry.file || '', mdPath: 'ebook/books/' + sha1 + '/md', chapters: r.chapters, chars: r.chars });
+        if (String(entry.format) === 'md') db.recordLocalMd({ sha1, name: entry.name, path: entry.file || '', chapters: r.chapters, chars: r.chars });
+      } catch { /* ignore */ }
+    }
     return json(res, 200, { ok: true, ...r });
   }
 
@@ -3543,7 +3552,7 @@ async function route(req, res, url) {
     const ext = path.extname(rawName).toLowerCase();
     const format = UPLOAD_FORMATS[ext];
     if (!rawName || !format) {
-      return json(res, 400, { error: '只支持 pdf / mobi / prc / azw / azw3 / epub / txt', code: 'format' });
+      return json(res, 400, { error: '只支持 pdf / mobi / prc / azw / azw3 / epub / txt / md', code: 'format' });
     }
 
     const safeName =
@@ -3621,7 +3630,7 @@ async function route(req, res, url) {
       token: uploadToken(),
       dir: ebookScan.ebookDir(ebookCtx),
       maxMB: Number(store.config.uploadMaxMB) || 1024,
-      formats: ['pdf', 'mobi', 'azw3', 'epub', 'txt'],
+      formats: ['pdf', 'mobi', 'azw3', 'epub', 'txt', 'md'],
       endpoint: '/api/m/ebook/upload?name=<文件名>&token=<上传令牌>',
     });
   }
@@ -4558,6 +4567,9 @@ function saveCover(target, buf, mime) {
   // TRE（FnParse）：自动发现局域网里的解析端
   if (p === '/api/tre/discover' && method === 'GET') {
     if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    if (!String(store.config.serviceBase || '').trim() && req.headers.host) {
+      store.saveConfig({ serviceBase: 'http://' + req.headers.host });
+    }
     // 同时扫描本地 /24 与历史发现；最多 12 秒
     // 软总线在线设备会报 model=windows/tre@ip:port：直接作为候选，省去扫网段
     const extraUrls = [];
@@ -4672,6 +4684,36 @@ function saveCover(target, buf, mime) {
     });
   }
 
+
+  // 服务端 SQLite 记录查询（跨设备部署时随 dataDir 一起搬走）
+  if (p === '/api/db/stats' && method === 'GET') {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    return json(res, 200, db.stats());
+  }
+  if (p === '/api/db/query' && method === 'GET') {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    try {
+      const table = String(searchParams.get('table') || '');
+      const rows = db.query(table, searchParams.get('limit') || 100);
+      return json(res, 200, { ok: true, table, rows });
+    } catch (e) {
+      return json(res, 400, { ok: false, error: String(e.message || e) });
+    }
+  }
+  // App / 解析端上报入口别名：与 /api/bus 同源，附带 TRE 发现信息
+  if (p === '/api/m/bus' && (method === 'GET' || method === 'POST')) {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: 'token 无效' });
+    const devices = remote.listDevices();
+    return json(res, 200, {
+      devices,
+      stats: remote.stats(),
+      usage: busUsage,
+      tre: {
+        active: treDiscover.activeUrl(store.config),
+        discovered: (store.config.treDiscovered || []).map((d) => ({ url: d.url, version: d.version, at: d.at })),
+      },
+    });
+  }
 
   if (p === '/api/bus' && method === 'GET') {
     return json(res, 200, { devices: remote.listDevices(), ...remote.stats(), usage: busUsage });
@@ -4900,6 +4942,10 @@ function saveCover(target, buf, mime) {
   if (p === '/api/books' && method === 'POST') {
     const body = await readJson(req);
     if (!body || !body.bookUrl) return json(res, 400, { error: '缺少书籍信息' });
+    try {
+      db.recordBookSource(body.bookUrl, body.origin || '');
+      db.recordBookSearch(body.name || '', [body], 'shelf');
+    } catch { /* ignore */ }
     const book = {
       ...body,
       origin: body.origin,
@@ -5042,6 +5088,7 @@ function saveCover(target, buf, mime) {
     if (!force && book.chapters && book.chapters.length) return json(res, 200, { chapters: book.chapters });
     try {
       const chapters = await handleRefreshToc(book);
+      try { db.recordToc(bookUrl, book.origin || '', chapters); } catch { /* ignore */ }
       return json(res, 200, { chapters, via: book.tocVia || 'local' });
     } catch (e) {
       return json(res, 502, { error: String(e.message || e) });
@@ -6055,6 +6102,25 @@ function mergeFeedIntoBook(feed) {
     }
     return json(res, 200, cfg);
   }
+  // 扫码接入：返回 App 可解析的接入信息（地址 + 令牌 + 能力）
+  if (p === '/api/connect/qr' && method === 'GET') {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    if (!String(store.config.serviceBase || '').trim() && req.headers.host) {
+      store.saveConfig({ serviceBase: 'http://' + req.headers.host });
+    }
+    const base = directBase(req);
+    const payload = {
+      v: 1,
+      type: 'fnreader-connect',
+      name: APPNAME,
+      base,
+      token: apiToken(),
+      caps: ['search', 'books', 'progress', 'sources', 'ebook', 'tre'],
+      at: Date.now(),
+    };
+    return json(res, 200, { ok: true, base, payload: JSON.stringify(payload), text: base, version: APP_VERSION });
+  }
+
   if (p === '/api/config' && method === 'POST') {
     const body = await readJson(req);
     if (body && body.downloadDir) {
@@ -6075,6 +6141,26 @@ function mergeFeedIntoBook(feed) {
   if (p.startsWith('/api/')) return json(res, 404, { error: '接口不存在' });
 
   return serveStatic(req, res, p);
+}
+
+try {
+  db.init(store.dataDir);
+  setInterval(() => {
+    try { db.syncDeviceScores(remote.debugSnapshot()); } catch { /* ignore */ }
+  }, 30000).unref?.();
+  // TRE 自动上报：未手动配置地址时，后台定时从软总线/局域网发现
+  setInterval(() => {
+    if (String(store.config.treClientUrl || '').trim()) return;
+    treDiscover.discover(store.config, { timeout: 800, concurrency: 64, deadline: 8000 })
+      .then((r) => {
+        if (r && r.devices && r.devices.length) {
+          store.saveConfig({ treDiscovered: r.devices.map((d) => ({ url: d.url, version: d.version, at: Date.now() })) });
+        }
+      })
+      .catch(() => {});
+  }, 5 * 60 * 1000).unref?.();
+} catch (e) {
+  console.log('[legado-web] SQLite 初始化失败：' + e.message);
 }
 
 const server = http.createServer((req, res) => {
