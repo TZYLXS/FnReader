@@ -2679,6 +2679,24 @@ async function renderSettings() {
           <div class="switch" id="sw-pymode"></div></div>
         <div class="row"><div class="label">TRE 代理解析<div class="desc">EPUB / MOBI 交给在线设备解析（关闭则只用本机）</div></div>
           <div class="switch ${cfg.treProxy !== false ? 'on' : ''}" id="sw-tre-proxy"></div></div>
+        <div class="row row-stack">
+          <div class="label">TRE 解析服务<div class="desc">FnParse 地址，如 http://10.5.4.194:8790；留空走本机/手机</div></div>
+          <div class="acc-controls">
+            <input type="text" id="set-tre-url" value="${esc(cfg.treClientUrl || '')}" placeholder="http://10.5.4.194:8790" style="flex:1;min-width:180px" />
+            <button class="btn" id="test-tre" style="padding:5px 10px;font-size:12px">测试</button>
+          </div>
+        </div>
+        <div class="row row-stack">
+          <div class="label">服务端可达地址<div class="desc">FnParse 回传用，必须它可访问（不能填 127.0.0.1）</div></div>
+          <input type="text" id="set-tre-base" value="${esc(cfg.serviceBase || '')}" placeholder="http://10.5.4.70:1123" />
+        </div>
+        <div class="row row-stack">
+          <div class="label">TRE 令牌<div class="desc">留空沿用访问令牌</div></div>
+          <input type="password" id="set-tre-token" value="${esc(cfg.treClientToken || '')}" placeholder="留空沿用 apiToken" />
+        </div>
+        <div class="row"><div class="label">TRE 超时回落<div class="desc">分钟无分片则回落本机解析</div></div>
+          <input type="number" id="set-tre-stale" min="1" max="120" value="${Number(cfg.treClientStaleMin) || 15}" style="width:72px" />
+        </div>
         <div class="row"><div class="label">电子书解析<div class="desc" id="stat-ebook-mode">-</div></div>
           <select id="set-ebook-mode" style="max-width:46%;font-size:12px">
             <option value="proxy">代理解析（手机优先）</option>
@@ -3372,6 +3390,32 @@ async function renderSettings() {
       // 电子书解析模式：proxy / local / off
       try {
         const es = await api('/ebook/settings');
+        const treUrl = $('#set-tre-url');
+        const treBase = $('#set-tre-base');
+        const treToken = $('#set-tre-token');
+        const treStale = $('#set-tre-stale');
+        const saveTre = () => api('/config', { method: 'POST', body: {
+          treClientUrl: (treUrl && treUrl.value || '').trim(),
+          serviceBase: (treBase && treBase.value || '').trim(),
+          treClientToken: (treToken && treToken.value || '').trim(),
+          treClientStaleMin: Number(treStale && treStale.value) || 15,
+        } }).catch(() => {});
+        [treUrl, treBase, treToken, treStale].forEach((el) => { if (el) el.onchange = saveTre; });
+        const testTre = $('#test-tre');
+        if (testTre)
+          testTre.onclick = async () => {
+            await saveTre();
+            testTre.disabled = true;
+            try {
+              const r = await api('/tre/health');
+              if (r && r.ok) toast(`TRE 可用：${r.version || ''} ${Array.isArray(r.formats) ? r.formats.join('/') : ''}`);
+              else toast('TRE 不可用：' + ((r && r.error) || '未知错误'));
+            } catch (e) {
+              toast('TRE 不可用：' + e.message);
+            } finally {
+              testTre.disabled = false;
+            }
+          };
         const sel2 = $('#set-ebook-mode');
         if (sel2) sel2.value = es.mode || 'proxy';
         const tip2 = $('#stat-ebook-mode');

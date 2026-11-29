@@ -67,6 +67,59 @@ function ebookMode(cfg) {
   return 'proxy';
 }
 
+const TRE_FORMATS = ['epub', 'mobi', 'azw', 'azw3', 'prc', 'pdf', 'txt', 'md'];
+
+/** TRE（FnParse）远端解析：下发任务，FnParse 解析完按分片回传 /api/m/ebook/part */
+function dispatchTre(ctx, entry, cfg) {
+  const sha1 = entry.sha1;
+  const base = String(cfg.treClientUrl || '').trim().replace(/\/+$/, '');
+  const serviceBase = String(cfg.serviceBase || '').trim().replace(/\/+$/, '');
+  if (!base || !serviceBase) return false;
+  const token = String(cfg.treClientToken || '').trim() || ctx.token();
+  const body = {
+    sha1,
+    name: entry.name,
+    format: entry.format,
+    size: entry.size,
+    fileUrl: `${serviceBase}/api/m/ebook/file/${sha1}`,
+    serviceBase,
+    token,
+  };
+  store.upsertEntry(ctx.dataDir, { sha1, status: 'parsing', source: 'tre', error: '' });
+  ctx.log && ctx.log(`[ebook] 下发 TRE 解析 ${entry.name} (${entry.format}) → ${base}`);
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), 20000) : null;
+  fetch(`${base}/api/win/tre/parse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: ac ? ac.signal : undefined,
+  })
+    .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+    .then(({ ok, j }) => {
+      if (!ok || !j || j.ok === false) throw new Error((j && j.error) || 'TRE 拒绝任务');
+      if (j.accepted === false) {
+        ctx.log && ctx.log(`[ebook] TRE 未接受（可能正在解析同 sha1）：${entry.name}`);
+      }
+      const staleMin = Math.max(1, Number(cfg.treClientStaleMin) || 15);
+      setTimeout(() => {
+        const cur = store.getEntry(ctx.dataDir, sha1);
+        if (cur && cur.status === 'complete') return;
+        if (cur && Number(cur.parts) > 0) return; // 有分片说明在跑，等它
+        ctx.log && ctx.log(`[ebook] TRE 超时无分片，回落本机：${entry.name}`);
+        enqueueLocal(ctx, store.getEntry(ctx.dataDir, sha1) || entry, 'tre-stale');
+      }, staleMin * 60 * 1000);
+    })
+    .catch((e) => {
+      ctx.log && ctx.log(`[ebook] TRE 下发失败，回落本机：${entry.name} ${e.message || e}`);
+      enqueueLocal(ctx, store.getEntry(ctx.dataDir, sha1) || entry, 'tre-error');
+    })
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  return true;
+}
+
 function dispatch(ctx, entry) {
   const cfg = ctx.config();
   if (!cfg.ebookEnabled) return;
@@ -75,6 +128,10 @@ function dispatch(ctx, entry) {
   const existing = jobsBySha.get(entry.sha1);
   if (existing) return;
   if (entry.status === 'complete' || entry.status === 'parsing' || entry.status === 'toc-only') return;
+  // TRE 远端解析优先（配置了 treClientUrl + serviceBase 时，所有支持的格式都交给它）
+  if (mode !== 'local' && String(cfg.treClientUrl || '').trim() && String(cfg.serviceBase || '').trim() && TRE_FORMATS.includes(String(entry.format || '').toLowerCase())) {
+    if (dispatchTre(ctx, entry, cfg)) return;
+  }
   // PDF/TXT 手机端不解析，直接本机处理；只有 EPUB/MOBI 才值得走软总线
   if (entry.format !== 'epub' && entry.format !== 'mobi') {
     enqueueLocal(ctx, entry, 'server-format');
@@ -187,4 +244,4 @@ function startWatchdog(ctx, intervalMs = 30000) {
   return timer;
 }
 
-module.exports = { dispatch, enqueueLocal, touchProgress, startWatchdog, jobsBySha, ebookMode };
+module.exports = { dispatch, dispatchTre, enqueueLocal, touchProgress, startWatchdog, jobsBySha, ebookMode, TRE_FORMATS };

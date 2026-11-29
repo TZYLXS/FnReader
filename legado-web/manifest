@@ -1,5 +1,5 @@
 appname=legado-web
-version=3.4.4
+version=3.4.5
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=Markdown 阅读完善：本地 TXT 按 Markdown 标题分章（避免有序列表被误判章节）、段落智能拼接（连续列表/引用/代码块不再拆散）、本地电子书返回 markdown 字段、目录标题清理 # 前缀
+changelog=TRE 远端解析接入（FnParse）：新增 treClientUrl/serviceBase/令牌/超时回落配置与测试按钮；扫描时下发解析，按分片接收 Markdown、无 toc 自动推导、按目录标题归章落库，卡死自动回落本机

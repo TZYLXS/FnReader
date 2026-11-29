@@ -4554,6 +4554,25 @@ function saveCover(target, buf, mime) {
   }
 
   // 规则引擎切换：Node（内置）/ Python（规则解析）/ Java 21（TOC 后处理）
+  // TRE（FnParse）连通性探测：服务端代理请求，避免浏览器跨域
+  if (p === '/api/tre/health' && method === 'GET') {
+    if (!checkApiToken(req, url)) return json(res, 401, { error: '需要访问令牌' });
+    const base = String(store.config.treClientUrl || '').trim().replace(/\/+$/, '');
+    if (!base) return json(res, 200, { ok: false, error: '未配置 TRE 解析服务地址' });
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), 6000) : null;
+    try {
+      const r = await fetch(base + '/api/win/tre/health', { signal: ac ? ac.signal : undefined });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) return json(res, 200, { ok: false, error: body.error || ('HTTP ' + r.status), raw: body });
+      return json(res, 200, { ok: body.ok !== false, ...body });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: '连接失败：' + String(e.message || e) });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   if (p === '/api/engine' && method === 'GET') {
     const withTimeout = (promise, ms, fallback) => Promise.race([
       promise.catch(() => fallback),
