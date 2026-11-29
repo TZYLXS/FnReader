@@ -119,5 +119,22 @@
     return out.join('\n');
   }
 
+  // 段落拼接：连续列表项/引用/代码块用单换行，否则空行，避免每条列表变成独立列表
+  function paragraphsToMarkdown(paragraphs) {
+    const items = (paragraphs || [])
+      .map((p) => (p && typeof p === 'object' && p.k === 'img' && p.t ? `![原页](${p.t})` : String((p && p.t) || p || '').trim()))
+      .filter(Boolean);
+    const tight = (t) => /^\s*(```|>|([-*+]|\d+\.)\s)/.test(String(t || ''));
+    let out = '';
+    for (const it of items) {
+      if (!out) { out = it; continue; }
+      const last = out.split('\n').pop();
+      out += tight(last) || tight(it) ? '\n' : '\n\n';
+      out += it;
+    }
+    return out;
+  }
+
   window.renderMarkdown = render;
+  window.paragraphsToMarkdown = paragraphsToMarkdown;
 })();

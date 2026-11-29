@@ -1535,12 +1535,9 @@ async function loadChapter(index) {
   const useMarkdown = state.config.markdown !== false && typeof window.renderMarkdown === 'function' && !r.pageMode;
   if (useMarkdown) {
     // 把段落按 Markdown 语法整体排版（标题/引用/列表/代码块可跨段生效）
-    const md = (data.paragraphs || [])
-      .map((p) => {
-        if (p && typeof p === 'object' && p.k === 'img' && p.t) return `![原页](${String(p.t)})`;
-        return typeof p === 'string' ? p : (p && p.t) || '';
-      })
-      .join('\n\n');
+    const md = typeof window.paragraphsToMarkdown === 'function'
+      ? window.paragraphsToMarkdown(data.paragraphs || [])
+      : (data.paragraphs || []).map((p) => (typeof p === 'string' ? p : (p && p.t) || '')).join('\n\n');
     const body = document.createElement('div');
     body.className = 'markdown-body';
     body.innerHTML = window.renderMarkdown(md);

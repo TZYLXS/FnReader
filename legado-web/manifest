@@ -1,5 +1,5 @@
 appname=legado-web
-version=3.4.3
+version=3.4.4
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=阅读界面改为 Markdown 排版：默认渲染标题、引用、列表、代码块、粗体斜体、链接与分隔线，阅读设置（Aa）可一键关闭；/api/content 新增 markdown 字段（含本地电子书）
+changelog=Markdown 阅读完善：本地 TXT 按 Markdown 标题分章（避免有序列表被误判章节）、段落智能拼接（连续列表/引用/代码块不再拆散）、本地电子书返回 markdown 字段、目录标题清理 # 前缀

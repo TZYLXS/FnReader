@@ -94,8 +94,49 @@ function pickRule(lines) {
   return best;
 }
 
+
+/**
+ * Markdown 文档分章：按最小级别的 # 标题切分（代码块内的 # 不算），
+ * 较低级别标题（## 小节）保留在正文里交给 Markdown 渲染。
+ * @returns {null|Array<{title:string,paragraphs:Array}>}
+ */
+function splitMarkdownChapters(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const heads = [];
+  let fence = false;
+  lines.forEach((line, i) => {
+    if (/^\s*```/.test(line)) { fence = !fence; return; }
+    if (fence) return;
+    const m = line.match(/^(#{1,6})\s+(.+)$/);
+    if (m) heads.push({ i, level: m[1].length, title: m[2].trim() });
+  });
+  if (heads.length < 2) return null;
+  const minLevel = Math.min(...heads.map((h) => h.level));
+  const marks = heads.filter((h) => h.level === minLevel);
+  if (marks.length < 2) return null;
+  const chapters = [];
+  let cur = null;
+  for (let i = 0; i < lines.length; i++) {
+    const mark = marks.find((h) => h.i === i);
+    if (mark) {
+      if (cur) chapters.push(cur);
+      cur = { title: mark.title, paragraphs: [] };
+      continue;
+    }
+    if (!cur) cur = { title: marks[0].title, paragraphs: [] };
+    const t = lines[i].trim();
+    if (t) cur.paragraphs.push({ k: 'p', t: t });
+  }
+  if (cur) chapters.push(cur);
+  return chapters;
+}
 /** 用最优规则把整段文本切成章节 */
 function splitTxtChapters(text, fallbackTitle) {
+  // Markdown 文档优先按 # 标题分章（避免把 1./2. 有序列表行误判成章节）
+  const mdChapters = splitMarkdownChapters(text);
+  if (mdChapters && mdChapters.length >= 2) {
+    return { chapters: mdChapters, rule: 'Markdown 标题分章', hits: mdChapters.length };
+  }
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   const pick = pickRule(lines);
   const re = pick.rule ? pick.rule.re : null;
@@ -118,4 +159,4 @@ function splitTxtChapters(text, fallbackTitle) {
   return { chapters, rule: pick.rule ? pick.rule.name : '', hits: pick.hits };
 }
 
-module.exports = { RULES, COMPILED, isTitleLine, pickRule, splitTxtChapters };
+module.exports = { RULES, COMPILED, isTitleLine, pickRule, splitTxtChapters, splitMarkdownChapters };

@@ -263,13 +263,21 @@ function cleanParagraphs(list) {
 /** 反爬占位页/目录页残留：这类“正文”不能当成功结果，应回落到手机代理解析 */
 /** 段落数组 → Markdown 文本（图片段落转 Markdown 图片），供阅读页/客户端按 Markdown 排版 */
 function paragraphsToMarkdown(paragraphs) {
-  return (paragraphs || [])
+  const items = (paragraphs || [])
     .map((p) => {
       if (p && typeof p === 'object' && p.k === 'img' && p.t) return `![原页](${p.t})`;
       return String(typeof p === 'string' ? p : (p && p.t) || '').trim();
     })
-    .filter(Boolean)
-    .join('\n\n');
+    .filter(Boolean);
+  const tight = (t) => /^\s*(```|>|([-*+]|\d+\.)\s)/.test(String(t || ''));
+  let out = '';
+  for (const it of items) {
+    if (!out) { out = it; continue; }
+    const last = out.split('\n').pop();
+    out += tight(last) || tight(it) ? '\n' : '\n\n';
+    out += it;
+  }
+  return out;
 }
 
 function contentLooksJunk(paragraphs) {
@@ -4967,7 +4975,7 @@ function saveCover(target, buf, mime) {
     if (ebookSha) {
       const data = ebookRender.toc(store.dataDir, ebookSha);
       if (!data) return json(res, 404, { error: '电子书未解析完成' });
-      return json(res, 200, data);
+      return json(res, 200, { ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '' });
     }
     const book = resolveShelfBook(bookUrl);
     if (!book) return json(res, 404, { error: '书籍不存在' });
@@ -5042,13 +5050,13 @@ function saveCover(target, buf, mime) {
           const got = await requestChapterFromDevice(ebookShaC, index, 20000);
           if (got.ok) {
             const data2 = ebookRender.content(store.dataDir, ebookShaC, index);
-            if (data2) return json(res, 200, { ...data2, deviceFetched: true });
+            if (data2) return json(res, 200, { ...data2, markdown: Array.isArray(data2.paragraphs) ? paragraphsToMarkdown(data2.paragraphs) : '', deviceFetched: true });
           }
           return json(res, 200, { needChapter: index, sha1: ebookShaC, status: local.status, via: 'ebook-local-miss' });
         }
         return json(res, 404, { error: '章节不存在' });
       }
-      return json(res, 200, data);
+      return json(res, 200, { ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '' });
     }
     const book = resolveShelfBook(bookUrl);
     if (!book) return json(res, 404, { error: '书籍不存在' });

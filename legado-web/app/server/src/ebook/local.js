@@ -43,7 +43,7 @@ function parseByFormat(buf, format, name, file) {
 function buildToc(chapters) {
   return chapters.map((ch, index) => ({
     id: 'ch' + String(index + 1).padStart(4, '0'),
-    title: ch.title || `第 ${index + 1} 章`,
+    title: String(ch.title || `第 ${index + 1} 章`).replace(/^#+\s*/, ''),
     level: ch.level || 1,
     index,
   }));
