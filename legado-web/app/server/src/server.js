@@ -2713,6 +2713,12 @@ function deleteEbookEntry(sha1, opts = {}) {
       b.contentSource = 'source';
       reverted++;
     }
+    // 代理 md 绑定也要回退，避免 localMd 指向已删除的 sha1（悬空 404）
+    if (b.localMd && b.localMd.sha1 === sha1) {
+      delete b.localMd;
+      if (b.contentSource === 'md') b.contentSource = 'source';
+      reverted++;
+    }
     kept.push(b);
   }
   const removedShelf = before - kept.length;
@@ -3753,10 +3759,64 @@ async function route(req, res, url) {
     const baseName = path.basename(safeName, ext);
     const expectFormat = format === 'nb' ? 'md' : format;
     let finalName = baseName + finalExt;
+
+    // 代理绑定参数提前校验：tocHash 必填且必须匹配，再决定是否能覆盖旧文件
+    const wantBookUrl = String(searchParams.get('bookUrl') || '').trim();
+    let bindShelf = null;
+    let bindCurHash = '';
+    let bindIncoming = '';
+    const cleanupIncoming = () => {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      if (converted) {
+        try { fs.unlinkSync(path.join(dir, baseName + finalExt)); } catch { /* ignore */ }
+      }
+    };
+    if (wantBookUrl) {
+      bindShelf = store.findBook(wantBookUrl);
+      if (!bindShelf || !Array.isArray(bindShelf.chapters) || !bindShelf.chapters.length) {
+        cleanupIncoming();
+        return json(res, 404, { error: '书籍不在书架或目录为空', code: 'book-not-found' });
+      }
+      bindCurHash = tocHashOf(bindShelf.chapters);
+      bindIncoming = String(searchParams.get('tocHash') || '').trim();
+      if (!bindIncoming) {
+        cleanupIncoming();
+        return json(res, 400, { error: 'bookUrl 绑定必须提供 tocHash', code: 'tocHash-required', currentTocHash: bindCurHash });
+      }
+      if (bindIncoming !== bindCurHash) {
+        cleanupIncoming();
+        return json(res, 409, {
+          error: '目录不匹配，已拒绝覆盖',
+          code: 'toc-mismatch',
+          currentTocHash: bindCurHash,
+          incomingTocHash: bindIncoming,
+        });
+      }
+      // 部分上传不覆盖已有完整版：必须放在任何覆盖/删除之前
+      if (searchParams.get('complete') === '0' && bindShelf.localMd && bindShelf.localMd.complete) {
+        cleanupIncoming();
+        return json(res, 200, {
+          ok: true,
+          skipped: true,
+          reason: 'complete-exists',
+          name: finalName,
+          sha1: bindShelf.localMd.sha1,
+          bind: { bound: true, reason: 'complete-exists', sha1: bindShelf.localMd.sha1 },
+        });
+      }
+    }
+
     // 同名 md/nb 重传：同 size 直接返回已有条目；不同 size 覆盖旧条目，不再生成「书名 (2).md」
+    // 绑定到书时只允许覆盖「该书当前绑定的那份」，避免误删另一本同名书的文件
     let existing = null;
     try {
-      existing = ebookStore.loadIndex(store.dataDir).find((e) => e.name === baseName && String(e.format || '') === expectFormat) || null;
+      const idx = ebookStore.loadIndex(store.dataDir);
+      const boundSha = bindShelf && bindShelf.localMd && bindShelf.localMd.sha1;
+      existing = boundSha
+        ? idx.find((e) => e.sha1 === boundSha) || null
+        : wantBookUrl
+          ? null
+          : idx.find((e) => e.name === baseName && String(e.format || '') === expectFormat) || null;
     } catch { /* ignore */ }
     if (existing) {
       if (Number(existing.size) === Number(size) && existing.status !== 'missing') {
@@ -3798,46 +3858,23 @@ async function route(req, res, url) {
       return json(res, 502, { error: '入库失败：' + e.message, name: finalName });
     }
 
-    // 代理端按服务端 TOC 抓取生成的 md：带 bookUrl/tocHash 时直接绑定到书源书
+    // 代理端按服务端 TOC 抓取生成的 md：bookUrl/tocHash 已在写入前校验通过
     let bind = null;
-    const wantBookUrl = String(searchParams.get('bookUrl') || '').trim();
-    if (wantBookUrl && entry) {
-      const shelf = store.findBook(wantBookUrl);
-      if (shelf && Array.isArray(shelf.chapters) && shelf.chapters.length) {
-        const curHash = tocHashOf(shelf.chapters);
-        const incoming = String(searchParams.get('tocHash') || '').trim();
-        if (!incoming || incoming === curHash) {
-          // 部分上传不能覆盖已有的完整版本（避免目录章节数回退）
-          if (searchParams.get('complete') === '0' && shelf.localMd && shelf.localMd.complete) {
-            try { deleteEbookEntry(entry.sha1, { file: true }); } catch { /* ignore */ }
-            return json(res, 200, {
-              ok: true,
-              skipped: true,
-              reason: 'complete-exists',
-              name: finalName,
-              sha1: shelf.localMd.sha1,
-              bind: { bound: true, reason: 'complete-exists', sha1: shelf.localMd.sha1 },
-            });
-          }
-          shelf.localMd = {
-            sha1: entry.sha1,
-            name: entry.name,
-            chapters: Number(entry.chapters) || 0,
-            complete: searchParams.get('complete') !== '0',
-            taskId: String(searchParams.get('taskId') || ''),
-            sourceUrl: String(searchParams.get('sourceUrl') || ''),
-            tocHash: curHash,
-            at: Date.now(),
-          };
-          store.upsertBook(shelf);
-          try { db.recordBookMd({ sha1: entry.sha1, format: entry.format, sourcePath: dest, chapters: shelf.localMd.chapters }); } catch { /* ignore */ }
-          bind = { bound: true, bookUrl: wantBookUrl, sha1: entry.sha1, tocHash: curHash };
-        } else {
-          bind = { bound: false, reason: 'toc-mismatch', currentTocHash: curHash, incomingTocHash: incoming };
-        }
-      } else {
-        bind = { bound: false, reason: 'book-not-found-or-no-toc' };
-      }
+    if (bindShelf && entry && bindIncoming === bindCurHash) {
+      const shelf = bindShelf;
+      shelf.localMd = {
+        sha1: entry.sha1,
+        name: entry.name,
+        chapters: Number(entry.chapters) || 0,
+        complete: searchParams.get('complete') !== '0',
+        taskId: String(searchParams.get('taskId') || ''),
+        sourceUrl: String(searchParams.get('sourceUrl') || ''),
+        tocHash: bindCurHash,
+        at: Date.now(),
+      };
+      store.upsertBook(shelf);
+      try { db.recordBookMd({ sha1: entry.sha1, format: entry.format, sourcePath: dest, chapters: shelf.localMd.chapters }); } catch { /* ignore */ }
+      bind = { bound: true, bookUrl: wantBookUrl, sha1: entry.sha1, tocHash: bindCurHash };
     }
 
     return json(res, 200, {
