@@ -72,7 +72,7 @@ function themeSelectOptions(current) {
 const state = {
   books: [],
   sources: [],
-  config: { theme: 'light', fontSize: 19, lineHeight: 1.85, pageWidth: 720 },
+  config: { theme: 'light', fontSize: 19, lineHeight: 1.85, pageWidth: 720, markdown: true },
   search: { key: '', selected: new Set(), running: false, es: null, results: [], official: false },
   reader: null,
 };
@@ -1532,20 +1532,35 @@ async function loadChapter(index) {
       ? `第 ${data.page || index + 1} 页${r.pageTotal ? ' / 共 ' + r.pageTotal + ' 页' : ''}`
       : (r.chapters[index] && r.chapters[index].title) || (data.title || '');
   article.appendChild(h);
-  for (const p of data.paragraphs) {
-    if (p && typeof p === 'object' && p.k === 'img' && p.t) {
-      const img = document.createElement('img');
-      img.className = 'page-img';
-      img.loading = 'lazy';
-      // 服务端返回的是 /api/... 绝对路径；本应用可能在网关子路径下（/app/legado-web/），要改相对
-      const raw = String(p.t);
-      img.src = raw.startsWith('/api/') ? '.' + raw : raw;
-      article.appendChild(img);
-      continue;
+  const useMarkdown = state.config.markdown !== false && typeof window.renderMarkdown === 'function' && !r.pageMode;
+  if (useMarkdown) {
+    // 把段落按 Markdown 语法整体排版（标题/引用/列表/代码块可跨段生效）
+    const md = (data.paragraphs || [])
+      .map((p) => {
+        if (p && typeof p === 'object' && p.k === 'img' && p.t) return `![原页](${String(p.t)})`;
+        return typeof p === 'string' ? p : (p && p.t) || '';
+      })
+      .join('\n\n');
+    const body = document.createElement('div');
+    body.className = 'markdown-body';
+    body.innerHTML = window.renderMarkdown(md);
+    article.appendChild(body);
+  } else {
+    for (const p of data.paragraphs) {
+      if (p && typeof p === 'object' && p.k === 'img' && p.t) {
+        const img = document.createElement('img');
+        img.className = 'page-img';
+        img.loading = 'lazy';
+        // 服务端返回的是 /api/... 绝对路径；本应用可能在网关子路径下（/app/legado-web/），要改相对
+        const raw = String(p.t);
+        img.src = raw.startsWith('/api/') ? '.' + raw : raw;
+        article.appendChild(img);
+        continue;
+      }
+      const el = document.createElement('p');
+      el.textContent = typeof p === 'string' ? p : (p && p.t) || '';
+      article.appendChild(el);
     }
-    const el = document.createElement('p');
-    el.textContent = typeof p === 'string' ? p : (p && p.t) || '';
-    article.appendChild(el);
   }
   updateReaderMeta();
   // 内容整体替换后浏览器会把位置「锚」在底部，翻章后要重置到顶部
@@ -1700,6 +1715,10 @@ function openReaderSettings() {
         <button data-lh="-0.1">紧</button><button data-lh="0.1">松</button>
       </div>
     </div>
+    <div class="row">
+      <div class="label">Markdown 排版<div class="desc">标题 / 引用 / 列表 / 代码块按 Markdown 渲染</div></div>
+      <div class="switch ${cfg.markdown !== false ? 'on' : ''}" id="sw-markdown"></div>
+    </div>
     <div class="row" style="border-top:1px solid var(--line)">
       <div class="label">整本下载<div class="desc">抓取全部章节，合并为一个 TXT</div></div>
       <button class="btn" id="dl-book">下载</button>
@@ -1732,6 +1751,16 @@ function openReaderSettings() {
       box.querySelector('.row .desc').textContent = v + 'px';
     };
   });
+  const swMd = $('#sw-markdown');
+  if (swMd)
+    swMd.onclick = () => {
+      const on = state.config.markdown === false;
+      saveConfig({ markdown: on });
+      swMd.classList.toggle('on', on);
+      close();
+      loadChapter(state.reader ? state.reader.index : 0);
+      toast(on ? '已开启 Markdown 排版' : '已关闭 Markdown 排版');
+    };
   box.querySelectorAll('[data-lh]').forEach((b) => {
     b.onclick = () => {
       const v = Math.max(1.3, Math.min(2.6, Math.round((cfg.lineHeight + Number(b.dataset.lh)) * 100) / 100));

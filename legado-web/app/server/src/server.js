@@ -261,6 +261,17 @@ function cleanParagraphs(list) {
 }
 
 /** 反爬占位页/目录页残留：这类“正文”不能当成功结果，应回落到手机代理解析 */
+/** 段落数组 → Markdown 文本（图片段落转 Markdown 图片），供阅读页/客户端按 Markdown 排版 */
+function paragraphsToMarkdown(paragraphs) {
+  return (paragraphs || [])
+    .map((p) => {
+      if (p && typeof p === 'object' && p.k === 'img' && p.t) return `![原页](${p.t})`;
+      return String(typeof p === 'string' ? p : (p && p.t) || '').trim();
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 function contentLooksJunk(paragraphs) {
   const text = (paragraphs || []).join('\n').trim();
   if (!text) return true;
@@ -3353,6 +3364,7 @@ async function route(req, res, url) {
         prev: index > 0 ? book.chapters[index - 1].title : '',
         next: index + 1 < book.chapters.length ? book.chapters[index + 1].title : '',
         paragraphs: cleaned.paragraphs,
+        markdown: paragraphsToMarkdown(cleaned.paragraphs),
         cached: result.cached,
       });
     } catch (e) {
@@ -5007,14 +5019,14 @@ function saveCover(target, buf, mime) {
     if (shelfBookContent && shelfBookContent.localEbook && shelfBookContent.contentSource !== 'source') {
       const sha = shelfBookContent.localEbook.sha1;
       const data = ebookRender.content(store.dataDir, sha, index);
-      if (data) return json(res, 200, { ...data, contentSource: 'local' });
+      if (data) return json(res, 200, { ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '', contentSource: 'local' });
       const local = ebookRender.toc(store.dataDir, sha);
       if (local && (local.status === 'toc-only' || local.status === 'partial')) {
         // 先让在线设备补这一章（App 有原文件，能按 index 取章）
         const got = await requestChapterFromDevice(sha, index, 20000);
         if (got.ok) {
           const data2 = ebookRender.content(store.dataDir, sha, index);
-          if (data2) return json(res, 200, { ...data2, contentSource: 'local', deviceFetched: true });
+          if (data2) return json(res, 200, { ...data2, markdown: Array.isArray(data2.paragraphs) ? paragraphsToMarkdown(data2.paragraphs) : '', contentSource: 'local', deviceFetched: true });
         }
         return json(res, 200, { needChapter: index, sha1: sha, status: local.status, via: 'ebook-local-miss' });
       }
@@ -5088,6 +5100,7 @@ function saveCover(target, buf, mime) {
       next: index + 1 < book.chapters.length ? book.chapters[index + 1].title : '',
       prev: index > 0 ? book.chapters[index - 1].title : '',
       paragraphs,
+      markdown: paragraphsToMarkdown(paragraphs),
       cached: result.cached,
     });
   }

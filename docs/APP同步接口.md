@@ -1269,3 +1269,11 @@ GET /api/m/sources.json      X-Api-Token: …
 
 也就是说：**任何能访问该端口的人都调得动 §18.3/18.4**。部署在局域网/公网时请靠网络层防护
 （只在内网暴露、或走 Cloudflare Tunnel 的访问策略）；后续如需要可以把这几个写操作也纳入令牌校验。
+
+### 17.8 章节正文的 Markdown 字段
+
+`GET /api/content`（以及客户端章节接口）在原有 `paragraphs` 之外新增 `markdown`：
+
+- `paragraphs`：段落数组，元素为 `{k:'p', t:'...'}` 或 `{k:'img', t:'/api/...'}`，保持兼容
+- `markdown`：同一章按 Markdown 拼接的文本（段落之间空行，图片为 `![原页](/api/...)`）
+- 阅读页默认按 Markdown 渲染；旧客户端忽略该字段不受影响
