@@ -1328,3 +1328,17 @@ POST /api/connect/pair
 - CORS 只对同源放行；跨站写请求（带 Origin）会被 403
 - 配置写入白名单：`apiToken/uploadToken/accounts/cookies/treClientToken` 不能经 `POST /api/config` 修改；
   `downloadDir/ebookDir` 限制在数据根或 `/vol*/<uid>/` 书库根，拒绝 `@app*` 目录
+
+### 19 代理 md 上传目录绑定（4.0.9+）
+
+`POST /api/m/ebook/upload` 新增查询参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `bookUrl` | 源书地址；存在时尝试绑定到书架书 |
+| `sourceUrl` | 书源地址（记录用） |
+| `tocHash` | 目录快照哈希：sha1(chapters.map(c=>c.url||c.title).join('|')).slice(0,16) |
+| `taskId` | 服务端下发的任务 id |
+| `complete` | `1` 整本 / `0` 部分（连续前缀） |
+
+响应新增 `bind`：`{bound:true,...}` 或 `{bound:false,reason:'toc-mismatch',currentTocHash,incomingTocHash}`。绑定后 `/api/content` 返回 `via:'local-md'`。

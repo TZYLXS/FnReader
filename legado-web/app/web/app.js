@@ -1560,6 +1560,55 @@ function toggleDrawer() {
   }
 }
 
+/* 阅读器性能：章节 HTML 缓存 + 纯文本快路径 + 分片插入 */
+const chapterHtmlCache = new Map();
+const CHAPTER_HTML_CACHE_MAX = 6;
+
+function chapterCacheGet(key) {
+  if (!key || !chapterHtmlCache.has(key)) return '';
+  const v = chapterHtmlCache.get(key);
+  chapterHtmlCache.delete(key);
+  chapterHtmlCache.set(key, v);
+  return v;
+}
+
+function chapterCacheSet(key, html) {
+  if (!key || !html) return;
+  chapterHtmlCache.set(key, html);
+  while (chapterHtmlCache.size > CHAPTER_HTML_CACHE_MAX) {
+    chapterHtmlCache.delete(chapterHtmlCache.keys().next().value);
+  }
+}
+
+function renderMarkdownInto(el, md, cacheKey) {
+  const cached = chapterCacheGet(cacheKey);
+  if (cached) {
+    el.innerHTML = cached;
+    return;
+  }
+  const hasMd = /(^|\n)\s{0,3}(#{1,6}\s|>\s|[-*+]\s|\d+\.\s|```)/.test(md) || /\*\*|`[^`]+`/.test(md);
+  if (!hasMd) {
+    const paras = md.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean);
+    el.innerHTML = '';
+    let i = 0;
+    const appendBatch = (n) => {
+      const frag = document.createDocumentFragment();
+      for (let k = 0; k < n && i < paras.length; k++, i++) {
+        const p = document.createElement('p');
+        p.textContent = paras[i];
+        frag.appendChild(p);
+      }
+      el.appendChild(frag);
+      if (i < paras.length) requestAnimationFrame(() => appendBatch(80));
+    };
+    appendBatch(80);
+    return;
+  }
+  const html = window.renderMarkdown(md);
+  chapterCacheSet(cacheKey, html);
+  el.innerHTML = html;
+}
+
 async function loadChapter(index) {
   const r = state.reader;
   if (!r) return;
@@ -1636,8 +1685,8 @@ async function loadChapter(index) {
       : (data.paragraphs || []).map((p) => (typeof p === 'string' ? p : (p && p.t) || '')).join('\n\n');
     const body = document.createElement('div');
     body.className = 'markdown-body';
-    body.innerHTML = window.renderMarkdown(md);
     article.appendChild(body);
+    renderMarkdownInto(body, md, `${r.book.bookUrl}#${index}`);
   } else {
     for (const p of data.paragraphs) {
       if (p && typeof p === 'object' && p.k === 'img' && p.t) {

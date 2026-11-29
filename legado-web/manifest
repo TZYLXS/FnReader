@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.8
+version=4.0.9
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=客户端改为直接上传整本 Markdown 替代 .nb：服务端支持 .md 裸 body 上传、扫描后 mdToChapters 入库；同名重传同 size 直接去重、不同 size 覆盖旧条目，不再生成「书名 (2).md」；.nb 保留兼容转换
+changelog=阅读器性能优化：章节 HTML 缓存（LRU 6）、无 Markdown 语法章节纯文本快路径 + 分片插入（首屏 80 段）、content-visibility、Markdown 文档风表格/列表/引用样式；代理 md 上传支持 bookUrl/tocHash/taskId/complete 按 TOC 绑定，正文优先本地 md、缺章回源

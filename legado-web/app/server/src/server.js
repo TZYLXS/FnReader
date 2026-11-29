@@ -266,6 +266,13 @@ function cleanParagraphs(list) {
 
 /** 反爬占位页/目录页残留：这类“正文”不能当成功结果，应回落到手机代理解析 */
 /** 段落数组 → Markdown 文本（图片段落转 Markdown 图片），供阅读页/客户端按 Markdown 排版 */
+/** 书目录快照哈希：代理端上传 md 时用它确认章节映射没有错位 */
+function tocHashOf(chapters) {
+  const list = Array.isArray(chapters) ? chapters : [];
+  const raw = list.map((c) => String((c && (c.url || c.title)) || '')).join('|');
+  return require('node:crypto').createHash('sha1').update(raw).digest('hex').slice(0, 16);
+}
+
 function paragraphsToMarkdown(paragraphs) {
   const items = (paragraphs || [])
     .map((p) => {
@@ -3790,6 +3797,37 @@ async function route(req, res, url) {
     } catch (e) {
       return json(res, 502, { error: '入库失败：' + e.message, name: finalName });
     }
+
+    // 代理端按服务端 TOC 抓取生成的 md：带 bookUrl/tocHash 时直接绑定到书源书
+    let bind = null;
+    const wantBookUrl = String(searchParams.get('bookUrl') || '').trim();
+    if (wantBookUrl && entry) {
+      const shelf = store.findBook(wantBookUrl);
+      if (shelf && Array.isArray(shelf.chapters) && shelf.chapters.length) {
+        const curHash = tocHashOf(shelf.chapters);
+        const incoming = String(searchParams.get('tocHash') || '').trim();
+        if (!incoming || incoming === curHash) {
+          shelf.localMd = {
+            sha1: entry.sha1,
+            name: entry.name,
+            chapters: Number(entry.chapters) || 0,
+            complete: searchParams.get('complete') !== '0',
+            taskId: String(searchParams.get('taskId') || ''),
+            sourceUrl: String(searchParams.get('sourceUrl') || ''),
+            tocHash: curHash,
+            at: Date.now(),
+          };
+          store.upsertBook(shelf);
+          try { db.recordBookMd({ sha1: entry.sha1, format: entry.format, sourcePath: dest, chapters: shelf.localMd.chapters }); } catch { /* ignore */ }
+          bind = { bound: true, bookUrl: wantBookUrl, sha1: entry.sha1, tocHash: curHash };
+        } else {
+          bind = { bound: false, reason: 'toc-mismatch', currentTocHash: curHash, incomingTocHash: incoming };
+        }
+      } else {
+        bind = { bound: false, reason: 'book-not-found-or-no-toc' };
+      }
+    }
+
     return json(res, 200, {
       ok: true,
       name: finalName,
@@ -3799,6 +3837,7 @@ async function route(req, res, url) {
       status: entry ? entry.status : 'discovered',
       path: dest,
       converted: converted ? { from: 'nb', chapters: converted.chapters, chars: converted.chars, name: converted.name } : undefined,
+      ...(bind ? { bind } : {}),
     });
   }
 
@@ -5310,6 +5349,21 @@ function saveCover(target, buf, mime) {
     }
 
     const shelfBookContent = store.findBook(bookUrl);
+    // 代理端上传的 md 绑定：正文优先读本地 md，缺章自动回退原链路
+    if (shelfBookContent && shelfBookContent.localMd && shelfBookContent.localMd.sha1) {
+      try {
+        const md = ebookRender.content(store.dataDir, shelfBookContent.localMd.sha1, index);
+        if (md) {
+          return json(res, 200, {
+            ...md,
+            title: md.title || (shelfBookContent.chapters[index] && shelfBookContent.chapters[index].title) || '',
+            markdown: Array.isArray(md.paragraphs) ? paragraphsToMarkdown(md.paragraphs) : (md.markdown || ''),
+            via: 'local-md',
+            contentSource: 'md',
+          });
+        }
+      } catch { /* 回退 */ }
+    }
     if (shelfBookContent && shelfBookContent.localEbook && shelfBookContent.contentSource !== 'source') {
       const sha = shelfBookContent.localEbook.sha1;
       const data = ebookRender.content(store.dataDir, sha, index);
