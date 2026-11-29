@@ -95,7 +95,13 @@ async function scanOnce(ctx) {
     // 清理历史误收录：sourcePath 落在 cache/covers/tmp 等目录里的条目直接删掉
     let index = store.loadIndex(ctx.dataDir);
     const badSeg = /(?:^|[\\/])(cache|covers|downloads|tmp|temp|update|trash|recycle|node_modules)(?:[\\/]|$)/i;
-    const keptIndex = index.filter((e) => !badSeg.test(String(e.sourcePath || '')));
+    const rootResolved = path.resolve(root) + path.sep;
+    // 扫描根目录本身可能就在 downloads/ebook 下：根目录内的文件不能按「误收录」清掉
+    const keptIndex = index.filter((e) => {
+      const sp = String(e.sourcePath || '');
+      if (sp.startsWith(rootResolved)) return true;
+      return !badSeg.test(sp);
+    });
     if (keptIndex.length !== index.length) {
       result.purged = index.length - keptIndex.length;
       store.saveIndex(ctx.dataDir, keptIndex);

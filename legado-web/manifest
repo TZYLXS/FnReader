@@ -1,5 +1,5 @@
 appname=legado-web
-version=3.4.6
+version=3.4.7
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=设置页改为 Chrome 风格左导航 + 卡片布局，统一各模块样式与搜索过滤；TRE 解析端改为自动发现（局域网扫描 8790 + 历史发现 + 手动优先），新增 /api/tre/discover，设置页自动探测与恢复自动
+changelog=修复电子书扫描误清理：扫描根目录本身位于 downloads/ebook 时，不再把根目录内的条目当误收录清掉，避免已 complete 的书每轮被删除→重新登记→重复下发 TRE 解析
