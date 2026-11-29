@@ -3743,10 +3743,35 @@ async function route(req, res, url) {
       }
     }
 
-    let finalName = path.basename(safeName, ext) + finalExt;
+    const baseName = path.basename(safeName, ext);
+    const expectFormat = format === 'nb' ? 'md' : format;
+    let finalName = baseName + finalExt;
+    // 同名 md/nb 重传：同 size 直接返回已有条目；不同 size 覆盖旧条目，不再生成「书名 (2).md」
+    let existing = null;
+    try {
+      existing = ebookStore.loadIndex(store.dataDir).find((e) => e.name === baseName && String(e.format || '') === expectFormat) || null;
+    } catch { /* ignore */ }
+    if (existing) {
+      if (Number(existing.size) === Number(size) && existing.status !== 'missing') {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        if (converted) {
+          try { fs.unlinkSync(path.join(dir, baseName + finalExt)); } catch { /* ignore */ }
+        }
+        return json(res, 200, {
+          ok: true,
+          duplicate: true,
+          name: existing.name,
+          format: existing.format,
+          size: existing.size,
+          sha1: existing.sha1,
+          status: existing.status,
+          path: existing.sourcePath || '',
+        });
+      }
+      try { deleteEbookEntry(existing.sha1, { file: true }); } catch { /* ignore */ }
+    }
     for (let i = 2; fs.existsSync(path.join(dir, finalName)); i++) {
-      const base = path.basename(safeName, ext);
-      finalName = `${base} (${i})${finalExt}`;
+      finalName = `${baseName} (${i})${finalExt}`;
     }
     const dest = path.join(dir, finalName);
     if (!converted) fs.renameSync(tmp, dest);
