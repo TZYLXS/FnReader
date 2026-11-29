@@ -8,6 +8,8 @@ const crypto = require('node:crypto');
 const store = require('./store');
 const db = require('./db');
 const pairing = require('./pairing');
+const dnsPromises = require('node:dns').promises;
+const net = require('node:net');
 const diskCache = require('./cache');
 
 // ---- 运行日志环形缓冲：导出日志给外部模型定位问题 ----
@@ -519,7 +521,9 @@ function cachePolicy(ext) {
 }
 
 function serveStatic(req, res, pathname, retried = false) {
-  let rel = decodeURIComponent(pathname);
+  if (/[\x00-\x1f]/.test(String(pathname || ''))) return json(res, 400, { error: 'bad path' });
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return json(res, 400, { error: 'bad path' }); }
   if (rel === '/' || rel === '') rel = '/index.html';
   const filePath = path.join(WEB_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
   const outside = path.relative(WEB_DIR, filePath);
@@ -1440,6 +1444,78 @@ function checkUploadToken(req, url) {
 }
 
 const UPLOAD_FORMATS = { '.pdf': 'pdf', '.mobi': 'mobi', '.prc': 'mobi', '.azw': 'mobi', '.azw3': 'mobi', '.epub': 'epub', '.txt': 'txt', '.md': 'md', '.markdown': 'md' };
+
+function ipIsPrivate(ip) {
+  const v = String(ip || '').replace(/^::ffff:/, '');
+  if (net.isIPv4(v)) {
+    if (v.startsWith('127.') || v === '0.0.0.0') return true;
+    if (v.startsWith('10.') || v.startsWith('192.168.') || v.startsWith('169.254.')) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(v)) return true;
+    if (v.startsWith('100.')) return true; // CGNAT
+    return false;
+  }
+  const low = String(ip || '').toLowerCase();
+  return low === '::1' || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('fe80') || low.startsWith('::ffff:127');
+}
+
+/** 拒绝回环/私网/链路本地/云元数据等目标（防 SSRF） */
+async function isBlockedTarget(raw) {
+  let u;
+  try { u = new URL(String(raw || '')); } catch { return true; }
+  if (!/^https?:$/.test(u.protocol)) return true;
+  const host = u.hostname;
+  if (!host) return true;
+  if (net.isIP(host)) return ipIsPrivate(host);
+  try {
+    const list = await dnsPromises.lookup(host, { all: true });
+    return list.some((x) => ipIsPrivate(x.address));
+  } catch {
+    return true;
+  }
+}
+
+function cookieOf(req, name) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return '';
+}
+
+function isPrivateClient(req) {
+  const ip = String((req.socket && req.socket.remoteAddress) || '');
+  const v4 = ip.replace(/^::ffff:/, '');
+  if (v4 === '127.0.0.1' || v4 === '::1') return true;
+  if (/^10\./.test(v4) || /^192\.168\./.test(v4) || /^169\.254\./.test(v4)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(v4)) return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)) return true;
+  return false;
+}
+
+/** 访问模式：lan=局域网免登录（仅私网）；wan=必须携带令牌/登录 cookie */
+function accessGate(req, url, pathname) {
+  const PUBLIC_PATHS = new Set(['/api/health', '/api/login', '/api/connect/pair']);
+  if (PUBLIC_PATHS.has(pathname)) return { ok: true };
+  // 客户端上传只带上传令牌（与 apiToken 分离）
+  if (pathname === '/api/m/ebook/upload' && checkUploadToken(req, url)) return { ok: true };
+  const byToken = checkApiToken(req, url);
+  const byCookie = cookieOf(req, 'fr_token') && cookieOf(req, 'fr_token') === apiToken();
+  const mode = String(store.config.accessMode || 'wan').toLowerCase();
+  // CSRF：带 cookie/无令牌的跨站写请求一律拒绝
+  const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  const origin = String(req.headers.origin || '');
+  if (mutating && !byToken && origin) {
+    try {
+      const oh = new URL(origin).host;
+      if (oh && oh !== String(req.headers.host || '')) return { ok: false, status: 403, error: '跨站请求被拒绝' };
+    } catch { return { ok: false, status: 403, error: 'Origin 非法' }; }
+  }
+  if (byToken || byCookie) return { ok: true };
+  if (mode === 'lan' && isPrivateClient(req)) return { ok: true };
+  return { ok: false, status: 401, error: mode === 'wan' ? '需要登录或令牌' : '仅允许局域网访问' };
+}
 
 function checkApiToken(req, url) {
   const t = req.headers['x-api-token'] || url.searchParams.get('token');
@@ -2991,6 +3067,28 @@ function busAvailable() {
 }
 
 /** 封面地址归一化：任何 host/端口下的 /api/covers/<file> 都收成站内相对路径；外部 URL 原样保留 */
+/** 目录安全校验：禁止指向应用数据与 @app 系统目录；ebookDir 只能落在数据根或书库根内 */
+function safeUserDir(input, roots = []) {
+  const raw = String(input || '').trim();
+  if (!raw || !raw.startsWith('/') || /[\x00-\x1f]/.test(raw)) return '';
+  let real;
+  try {
+    real = require('node:fs').realpathSync.native ? require('node:fs').realpathSync.native(raw) : require('node:fs').realpathSync(raw);
+  } catch {
+    real = require('node:path').resolve(raw);
+  }
+  const lower = real.toLowerCase();
+  if (lower.includes('/@app')) return '';
+  const allowedRoots = (roots || []).filter(Boolean).map((r) => {
+    try { return require('node:fs').realpathSync(r); } catch { return require('node:path').resolve(r); }
+  });
+  const underAllowed = allowedRoots.some((r) => real === r || real.startsWith(r.replace(/\/+$/, '') + '/'));
+  const underUserVol = /^\/vol[0-9]+\/[0-9]+\//.test(real) || real.startsWith('/home/');
+  if (allowedRoots.length && !underAllowed) return '';
+  if (!underUserVol && !underAllowed) return '';
+  return real;
+}
+
 function normalizeCoverUrl(u) {
   const raw = String(u || '').trim();
   if (!raw) return '';
@@ -3252,6 +3350,8 @@ async function route(req, res, url) {
     const body = await readJson(req);
     const file = body && body.file;
     if (!file || !fs.existsSync(file)) return json(res, 404, { error: '更新包不存在，请先下载' });
+    const safeFile = safeUserDir(file, [store.dataDir, path.join(store.dataDir, 'updates')]);
+    if (!safeFile || !/\.fpk$/i.test(safeFile)) return json(res, 403, { error: '更新包路径不允许' });
 
     // 是否授予了免密执行 appcenter-cli 的权限（tools/enable-update-permission.sh）
     const CLI = '/usr/local/bin/appcenter-cli';
@@ -4408,6 +4508,7 @@ function saveCover(target, buf, mime) {
     else if (Array.isArray(body.sources)) incoming = body.sources;
     else if (body.source) incoming = [body.source];
     else if (body.url) {
+      if (await isBlockedTarget(body.url)) return json(res, 400, { error: '不允许从内网地址导入书源' });
       const resp = await request(String(body.url), { timeout: 30000 });
       const parsed = JSON.parse(resp.body);
       incoming = Array.isArray(parsed) ? parsed : [parsed];
@@ -5283,6 +5384,7 @@ function saveCover(target, buf, mime) {
 
   if (p === '/api/image' && method === 'GET') {
     try {
+      if (await isBlockedTarget(searchParams.get('url'))) return json(res, 400, { error: '不允许抓取内网地址' });
       return await serveImage(res, searchParams.get('url'), searchParams.get('book'));
     } catch (e) {
       return json(res, 502, { error: String(e.message || e) });
@@ -5763,13 +5865,15 @@ function saveCover(target, buf, mime) {
     if (!wanted.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(wanted)) {
       return json(res, 400, { error: '请填写绝对路径' });
     }
+    const safeWanted = process.platform === 'win32' ? path.resolve(wanted) : safeUserDir(wanted, []);
+    if (!safeWanted) return json(res, 400, { error: '目录不允许（不能指向 @app/系统目录）' });
     try {
-      fs.mkdirSync(path.join(wanted, 'cache'), { recursive: true });
+      fs.mkdirSync(path.join(safeWanted, 'cache'), { recursive: true });
     } catch {
       /* 下面再判可写 */
     }
-    if (!isWritableDir(wanted)) return json(res, 400, { error: '目录不可写：' + wanted });
-    store.saveConfig({ downloadDir: wanted, setupVersion: APP_VERSION });
+    if (!isWritableDir(safeWanted)) return json(res, 400, { error: '目录不可写：' + safeWanted });
+    store.saveConfig({ downloadDir: safeWanted, setupVersion: APP_VERSION });
     events.broadcast({ type: 'setup', action: 'confirmed', cacheDir: wanted });
     return json(res, 200, { ok: true, ...setupState() });
   }
@@ -6096,7 +6200,8 @@ function mergeFeedIntoBook(feed) {
       ipv6Lans: allLanIpv6().map((ip) => `http://[${ip}]:${process.env.TRIM_SERVICE_PORT || process.env.PORT || 1122}`),
     };
     // 令牌只给本机（fnOS 网关）或已带令牌的请求，避免局域网里随手读走
-    const trusted = isLocalRequest(req) || checkApiToken(req, url);
+    const trusted = isLocalRequest(req) || checkApiToken(req, url) || cookieOf(req, 'fr_token') === apiToken();
+    delete cfg.uploadToken; // 上传令牌只经 /api/secrets（已鉴权）
     if (!trusted) {
       delete cfg.apiToken;
       cfg.tokenRequired = true;
@@ -6104,6 +6209,24 @@ function mergeFeedIntoBook(feed) {
     return json(res, 200, cfg);
   }
   // 扫码接入：返回 App 可解析的接入信息（地址 + 令牌 + 能力）
+  // Web 登录：用访问令牌换 HttpOnly cookie（广域网模式必须）
+  if (p === '/api/login' && method === 'POST') {
+    const body = await readJson(req).catch(() => ({}));
+    const token = String((body && body.token) || '').trim();
+    if (!token || token !== apiToken()) return json(res, 401, { ok: false, error: '访问令牌不正确' });
+    const secure = /^https:/i.test(String(req.headers.origin || '')) || String(req.headers['x-forwarded-proto'] || '').includes('https');
+    res.setHeader('Set-Cookie', `fr_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure ? '; Secure' : ''}`);
+    return json(res, 200, { ok: true, mode: String(store.config.accessMode || 'lan') });
+  }
+  if (p === '/api/logout' && method === 'POST') {
+    res.setHeader('Set-Cookie', 'fr_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    return json(res, 200, { ok: true });
+  }
+  // 已鉴权请求读取令牌（用于设置页展示/二维码）
+  if (p === '/api/secrets' && method === 'GET') {
+    return json(res, 200, { ok: true, apiToken: apiToken(), uploadToken: uploadToken() });
+  }
+
   // 扫码配对换令牌：pairToken 单次有效，成功后才返回 apiToken
   if (p === '/api/connect/pair' && method === 'POST') {
     const body = await readJson(req).catch(() => ({}));
@@ -6144,6 +6267,15 @@ function mergeFeedIntoBook(feed) {
 
   if (p === '/api/config' && method === 'POST') {
     const body = await readJson(req);
+    // 配置写入白名单：令牌/账号/凭据不允许经此接口修改
+    for (const k of ['apiToken', 'uploadToken', 'accounts', 'cookies', 'treClientToken']) delete body[k];
+    for (const k of ['downloadDir', 'ebookDir']) {
+      if (body && body[k]) {
+        const okDir = safeUserDir(body[k], k === 'ebookDir' ? [store.dataDir, store.config.downloadDir] : [store.dataDir]);
+        if (!okDir) return json(res, 400, { error: '目录不允许：' + k });
+        body[k] = okDir;
+      }
+    }
     if (body && body.downloadDir) {
       const wanted = String(body.downloadDir).trim();
       if (!wanted.startsWith('/')) return json(res, 400, { error: '请填写绝对路径，例如 /vol1/1000/Books' });
@@ -6191,8 +6323,16 @@ const server = http.createServer((req, res) => {
   } catch {
     return json(res, 400, { error: 'bad request' });
   }
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'content-type, x-api-token');
+  // CORS 只对同源放行；跨站不返回 ACAO（服务端 API 不需要浏览器跨域）
+  const corsOrigin = String(req.headers.origin || '');
+  try {
+    if (corsOrigin && new URL(corsOrigin).host === String(req.headers.host || '')) {
+      res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+  } catch { /* ignore */ }
+  res.setHeader('Access-Control-Allow-Headers', 'content-type, x-api-token, x-upload-token');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
   if (req.method === 'OPTIONS') {
     // WebDAV 客户端需要 DAV 头，交给 dav 处理器
@@ -6208,6 +6348,10 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(204);
     return res.end();
+  }
+  if (url.pathname.startsWith('/api/')) {
+    const gate = accessGate(req, url, url.pathname);
+    if (!gate.ok) return json(res, gate.status, { error: gate.error, needLogin: gate.status === 401 });
   }
   route(req, res, url).catch((e) => {
     console.error('[error]', e);

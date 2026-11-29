@@ -46,8 +46,47 @@ async function api(path, opts = {}) {
   } catch {
     data = { error: text };
   }
+  if (res.status === 401 && path !== '/login') {
+    await showLoginGate();
+    return api(path, { ...opts, __retry: true });
+  }
   if (!res.ok || data.error) throw new Error(data.error || `请求失败 (${res.status})`);
   return data;
+}
+
+let loginGatePromise = null;
+function showLoginGate() {
+  if (location.hash.startsWith('#/login')) return Promise.resolve();
+  if (loginGatePromise) return loginGatePromise;
+  loginGatePromise = new Promise((resolve) => {
+    const modal = document.getElementById('modal');
+    const box = document.getElementById('modal-box');
+    box.innerHTML = `<h3>需要访问令牌</h3>
+      <div class="desc" style="margin:4px 0 10px">服务端当前为广域网模式或非私网访问，请输入访问令牌。令牌可在 NAS 的 data/config.json 或服务端日志中查看。</div>
+      <input type="password" id="login-token" placeholder="访问令牌" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text)" />
+      <div class="modal-actions"><button class="btn primary" id="login-submit">登录</button></div>`;
+    modal.classList.remove('hidden');
+    modal.onclick = null;
+    const submit = async () => {
+      const token = (document.getElementById('login-token').value || '').trim();
+      if (!token) return;
+      try {
+        const r = await fetch('./api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) throw new Error(d.error || '令牌不正确');
+        state.config.apiToken = token;
+        modal.classList.add('hidden');
+        loginGatePromise = null;
+        resolve();
+        location.reload();
+      } catch (e) {
+        alert('登录失败：' + e.message);
+      }
+    };
+    document.getElementById('login-submit').onclick = submit;
+    document.getElementById('login-token').onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+  });
+  return loginGatePromise;
 }
 
 // 页面里由打包脚本写入的版本号（release.py 会同步）
@@ -2801,6 +2840,12 @@ async function renderSettings() {
           </div>
           <button class="btn" id="copy-ipv6-alts">复制</button>
         </div>
+        <div class="row"><div class="label">访问模式<div class="desc" id="access-mode-desc">局域网模式：仅私网免登录；广域网模式：必须登录</div></div>
+          <select id="set-access-mode" style="max-width:46%;font-size:12px">
+            <option value="lan" ${cfg.accessMode === 'wan' ? '' : 'selected'}>局域网模式（仅私网，免登录）</option>
+            <option value="wan" ${cfg.accessMode === 'wan' ? 'selected' : ''}>广域网模式（必须登录）</option>
+          </select>
+        </div>
         <div class="row row-addr">
           <div class="addr-main">
             <div class="label">扫码接入</div>
@@ -3614,6 +3659,17 @@ async function renderSettings() {
               $('#modal-close').onclick = () => modal.classList.add('hidden');
             } catch (e) {
               toast('获取接入信息失败：' + e.message);
+            }
+          };
+        const accessSel = $('#set-access-mode');
+        if (accessSel)
+          accessSel.onchange = async () => {
+            const mode = accessSel.value === 'wan' ? 'wan' : 'lan';
+            try {
+              await api('/config', { method: 'POST', body: { accessMode: mode } });
+              toast(mode === 'wan' ? '已切换广域网模式：所有设备需登录' : '已切换局域网模式：仅私网免登录');
+            } catch (e) {
+              toast('切换失败：' + e.message);
             }
           };
         const sel2 = $('#set-ebook-mode');

@@ -20,6 +20,7 @@ const DEFAULT_CONFIG = {
   // 电子书解析模式：proxy=优先手机上解析（默认），local=只用本机，off=关闭
   ebookMode: 'proxy',
   // TRE 引擎：EPUB/MOBI 是否交给在线设备代理解析
+  accessMode: 'lan', // lan=局域网免登录（仅私网）/ wan=必须登录
   treProxy: true,
   treClientUrl: '',
   serviceBase: '',
@@ -82,6 +83,9 @@ function persist(key) {
   const tmp = FILES[key] + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(data, null, key === 'config' ? 2 : 0), 'utf8');
   fs.renameSync(tmp, FILES[key]);
+  if (key === 'config') {
+    try { fs.chmodSync(FILES[key], 0o600); } catch { /* ignore */ }
+  }
 }
 
 const store = {

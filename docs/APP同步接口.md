@@ -1316,3 +1316,15 @@ POST /api/connect/pair
 ```
 
 配对码单次使用、10 分钟过期，失败尝试按 IP 限流（10 次/10 分钟）。二维码本身不含 apiToken，截图泄露的风险被限制在 10 分钟内且只能换一次；仍建议在 HTTPS 反代后使用，避免局域网明文嗅探。
+
+### 18 鉴权与访问模式（4.0.3+）
+
+- 默认 `accessMode=wan`：除 `/api/health`、`/api/login`、`/api/connect/pair` 外，所有 `/api/*` 需要
+  `X-Api-Token`、`?token=` 或登录 cookie（`fr_token`）
+- `accessMode=lan`（设置 → 手机接入可切）：仅私网 IP 免登录；公网来源仍需令牌
+- 浏览器登录：`POST /api/login {token}` → `Set-Cookie: fr_token=...; HttpOnly; SameSite=Lax`；`POST /api/logout` 退出
+- 已鉴权请求可用 `GET /api/secrets` 读取 `apiToken` / `uploadToken`；`GET /api/config` 不再返回 `uploadToken`
+- 客户端上传（`/api/m/ebook/upload`）只认 `X-Upload-Token`/`?token=` 的上传令牌，可绕过 apiToken 门禁
+- CORS 只对同源放行；跨站写请求（带 Origin）会被 403
+- 配置写入白名单：`apiToken/uploadToken/accounts/cookies/treClientToken` 不能经 `POST /api/config` 修改；
+  `downloadDir/ebookDir` 限制在数据根或 `/vol*/<uid>/` 书库根，拒绝 `@app*` 目录
