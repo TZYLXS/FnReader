@@ -2731,11 +2731,7 @@ function deleteEbookEntry(sha1, opts = {}) {
 
 function linkLocalEbooksToShelf() {
   ensureTombstone();
-  const hiddenByName = (name) => {
-    const key = normBookName(name);
-    if (!key) return false;
-    return tombstone.all().some((x) => normBookName(x.name) === key);
-  };
+  const hiddenByName = (name) => tombstone.matchesName(name);
   let entries = [];
   try {
     entries = ebookStore.loadIndex(store.dataDir);
@@ -5237,6 +5233,7 @@ function saveCover(target, buf, mime) {
     };
     ensureTombstone();
     tombstone.remove(book.bookUrl); // 网页显式加书视为用户重新加进来
+    if (book.name) tombstone.removeByName(book.name);
     store.upsertBook(book);
     await dedupeShelf();
     // 手机解析来的书：后台预热目录与前几章，避免手机一离线就没正文

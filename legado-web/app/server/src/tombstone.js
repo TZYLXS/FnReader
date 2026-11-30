@@ -54,4 +54,29 @@ function all() {
   return list.slice();
 }
 
-module.exports = { init, add, remove, tombstoneOf, all };
+/** 宽松书名归一化：去空白/标点/书名号、去常见前缀与扩展名、小写 */
+function normName(v) {
+  let s = String(v || '').toLowerCase();
+  s = s.replace(/\.[a-z0-9]{1,5}$/i, '');
+  s = s.replace(/[\s《》"'“”‘’·:：\-—_（）()\[\]【】,，.。!！?？]/g, '');
+  s = s.replace(/^(本地|本地文件|电子书)/, '');
+  return s;
+}
+
+function removeByName(name) {
+  const key = normName(name);
+  if (!key) return 0;
+  const before = list.length;
+  list = list.filter((x) => normName(x.name) !== key);
+  const removed = before - list.length;
+  if (removed) persist();
+  return removed;
+}
+
+function matchesName(name) {
+  const key = normName(name);
+  if (!key) return false;
+  return list.some((x) => normName(x.name) === key);
+}
+
+module.exports = { init, add, remove, removeByName, matchesName, normName, tombstoneOf, all };
