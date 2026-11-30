@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.12
+version=4.0.13
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=修复 4.0.11 残留：complete=0 部分上传判定前移到任何覆盖/删除之前，不再删除已完整版本；删除电子书同步回退 shelf.localMd，避免悬空 404
+changelog=修复书架删不掉：linkLocalEbooksToShelf 自动加书与 pending 升级现在尊重删除墓碑（bookUrl 与书名），删除电子书/本地书后扫描不再自动加回

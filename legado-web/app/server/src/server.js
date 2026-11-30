@@ -2730,6 +2730,12 @@ function deleteEbookEntry(sha1, opts = {}) {
 }
 
 function linkLocalEbooksToShelf() {
+  ensureTombstone();
+  const hiddenByName = (name) => {
+    const key = normBookName(name);
+    if (!key) return false;
+    return tombstone.all().some((x) => normBookName(x.name) === key);
+  };
   let entries = [];
   try {
     entries = ebookStore.loadIndex(store.dataDir);
@@ -2777,6 +2783,11 @@ function linkLocalEbooksToShelf() {
     const e = localEbookByName(b.sourceFileName || b.name);
     if (!e) continue;
     const ebookUrl = 'ebook://' + e.sha1;
+    if (tombstone.tombstoneOf(b.bookUrl) || tombstone.tombstoneOf(ebookUrl) || hiddenByName(b.name)) {
+      b.__drop = true;
+      changed++;
+      continue;
+    }
     if (books.some((x) => x.bookUrl === ebookUrl)) {
       // 已有同一本电子书：并入进度后删掉 pending 条目
       const target = books.find((x) => x.bookUrl === ebookUrl);
@@ -2821,6 +2832,7 @@ function linkLocalEbooksToShelf() {
   for (const e of usable) {
     const ebookUrl = 'ebook://' + e.sha1;
     if (shelfUrls.has(ebookUrl)) continue;
+    if (tombstone.tombstoneOf(ebookUrl) || hiddenByName(e.name)) continue;
     const matched = books.some((b) => normBookName(b.name) === normBookName(e.name));
     if (matched) continue;
     const toc = ebookRender.toc(store.dataDir, e.sha1) || { chapters: [] };
