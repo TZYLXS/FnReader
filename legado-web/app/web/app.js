@@ -1501,7 +1501,7 @@ function renderReaderShell() {
       }
     };
   }
-  $('#switch-src').onclick = openSwitchSource;
+  $('#switch-src').onclick = () => openSwitchSource();
   $('#catalog').onclick = toggleDrawer;
   $('#drawer-mask').onclick = toggleDrawer;
   $('#prev').onclick = () => gotoChapter(state.reader.index - 1);
@@ -1769,7 +1769,9 @@ function saveProgress() {
 
 async function openSwitchSource(srcBook) {
   const r = state.reader;
-  const book = srcBook || (r && r.book);
+  // 兼容事件对象：只有带 bookUrl/name 的书籍对象才算显式传入
+  const explicit = srcBook && typeof srcBook === 'object' && srcBook.bookUrl && srcBook.name ? srcBook : null;
+  const book = explicit || (r && r.book);
   if (!book) return;
   const curTitle = r && r.chapters && r.chapters[r.index] ? r.chapters[r.index].title : '';
   const modal = $('#modal');
