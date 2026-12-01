@@ -1,6 +1,24 @@
 'use strict';
 const zlib = require('node:zlib');
+const { AsyncLocalStorage } = require('node:async_hooks');
 // 通用工具：HTTP 抓取（cookie/编码/重定向）、文本处理、JSON path
+
+// P1-8：把「本次请求的取消信号」放进 AsyncLocalStorage。
+// SSE 断开时 AbortController 一 abort，整条抓取链里的 fetch 都会被中断，
+// 不用给每个函数逐个加 signal 参数。
+const signalStore = new AsyncLocalStorage();
+function runWithSignal(signal, fn) {
+  return signalStore.run(signal, fn);
+}
+function attachSignal(controller) {
+  const ext = signalStore.getStore();
+  if (!ext) return;
+  if (ext.aborted) {
+    controller.abort();
+    return;
+  }
+  ext.addEventListener('abort', () => controller.abort(), { once: true });
+}
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
@@ -100,6 +118,7 @@ async function requestOnce(url, options = {}) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  attachSignal(controller);
   try {
     let res;
     try {
@@ -270,6 +289,7 @@ async function requestBinary(url, options = {}) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  attachSignal(controller);
   try {
     const res = await fetch(url, {
       headers: h,
@@ -283,4 +303,4 @@ async function requestBinary(url, options = {}) {
   }
 }
 
-module.exports = { DEFAULT_UA, request, requestBinary, absoluteUrl, decodeEntities, htmlToParagraphs, jsonPath, escapeRegExp };
+module.exports = { DEFAULT_UA, request, requestBinary, absoluteUrl, decodeEntities, htmlToParagraphs, jsonPath, escapeRegExp, runWithSignal };

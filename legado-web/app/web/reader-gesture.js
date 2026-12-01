@@ -47,13 +47,28 @@
       options.navigate(delta, origin.pointerType);
     }
     function onCancel() { start = null; }
+    // P2-5：键盘翻页；输入框/可编辑区域聚焦时不抢键
+    function onKey(event) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const t = event.target;
+      if (t && typeof t.closest === 'function' && t.closest(INTERACTIVE)) return;
+      if (isBlocked() || hasSelection()) return;
+      let delta = 0;
+      if (event.key === 'ArrowLeft' || event.key === 'PageUp') delta = -1;
+      else if (event.key === 'ArrowRight' || event.key === 'PageDown') delta = 1;
+      if (!delta) return;
+      event.preventDefault();
+      options.navigate(delta, 'keyboard');
+    }
     element.addEventListener('pointerdown', onDown, { passive: true });
     element.addEventListener('pointerup', onUp, { passive: false });
     element.addEventListener('pointercancel', onCancel, { passive: true });
+    document.addEventListener('keydown', onKey);
     return function destroy() {
       element.removeEventListener('pointerdown', onDown);
       element.removeEventListener('pointerup', onUp);
       element.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('keydown', onKey);
     };
   }
 
