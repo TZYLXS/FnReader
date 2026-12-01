@@ -111,6 +111,17 @@ GET /api/toc?url=<bookUrl>[&refresh=1][&local=1]
 - 返回 `{ok,cleared,total,ttlDays}`
 - 仅清理该书正文/磁盘缓存，不动书架与进度
 
+### 4.5 下发目录任务 POST /api/toc/remote
+
+```json
+{ "url": "https://…" }
+```
+
+- 把该书目录下发到在线大屏/客户端（软总线 `toc` 任务），客户端回传后自动落库并广播 `{type:"toc"}`
+- 返回 `{ok:true, jobId, devices, bookUrl}`；无在线设备返回 `{ok:false, reason:"no-device"}`
+- 任务 5 分钟有效；客户端失败/超时保留旧目录
+- 网页书架「更多 → 发起 TOC」使用此接口，无设备时自动回退本机刷新
+
 ## 5. 搜索、目录、正文
 
 | 方法 | 路径 | 鉴权 | 说明 |

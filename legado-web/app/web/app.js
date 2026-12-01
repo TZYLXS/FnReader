@@ -632,7 +632,8 @@ async function bookMenu(bookUrl) {
     <div style="display:flex;flex-direction:column;gap:10px">
       <button class="btn" id="act-read">继续阅读</button>
       <button class="btn" id="act-dl">下载整本为 TXT</button>
-      <button class="btn" id="act-toc">刷新目录</button>
+      <button class="btn" id="act-toc">刷新目录（本机）</button>
+      <button class="btn" id="act-toc-remote">发起 TOC（大屏/客户端）</button>
       <button class="btn" id="act-del" style="color:var(--danger)">从书架删除</button>
     </div>
     <div class="modal-actions"><button class="btn primary" id="act-close">取消</button></div>`;
@@ -659,6 +660,24 @@ async function bookMenu(bookUrl) {
       renderShelf();
     } catch (e) {
       toast('刷新失败：' + e.message);
+    }
+  };
+  $('#act-toc-remote').onclick = async () => {
+    close();
+    try {
+      const r = await api('/toc/remote', { method: 'POST', body: { url: bookUrl } });
+      if (r.ok) {
+        toast(`已下发目录任务（${r.devices} 台设备在线），完成后自动更新`);
+      } else if (r.reason === 'no-device') {
+        toast('没有在线大屏/客户端，改用本机刷新…');
+        const t = await api('/toc?url=' + encodeURIComponent(bookUrl) + '&refresh=1');
+        toast(`目录已更新，共 ${t.chapters ? t.chapters.length : 0} 章`);
+        renderShelf();
+      } else {
+        toast('发起失败：' + (r.reason || '未知错误'));
+      }
+    } catch (e) {
+      toast('发起失败：' + e.message);
     }
   };
   $('#act-del').onclick = async () => {

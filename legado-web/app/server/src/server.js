@@ -4571,6 +4571,36 @@ function removeOldCover(oldUrl, newUrl) {
   } catch { /* ignore */ }
 }
 
+  // 书架「发起 TOC」：把目录下载任务下发给在线大屏/客户端（软总线），结果回传后落库
+  if (p === '/api/toc/remote' && method === 'POST') {
+    const body = await readJson(req);
+    const bookUrl = String((body && body.url) || '').trim();
+    const book = bookUrl ? store.findBook(bookUrl) : null;
+    if (!book) return json(res, 404, { error: '书籍不存在' });
+    const online = remote.listDevices().filter((d) => d.online && d.enabled !== false && !d.debug);
+    if (!online.length) return json(res, 200, { ok: false, reason: 'no-device' });
+    const job = remote.create(
+      'toc',
+      { source: book.origin || '', bookUrl: book.bookUrl, name: book.name, origin: book.origin || '' },
+      { waitMs: 5 * 60 * 1000, ttlMs: 5 * 60 * 1000 }
+    );
+    job.promise
+      .then(async (r) => {
+        if (!r || !r.ok || !r.data) return;
+        const chapters = normalizeBusChapters(r.data.chapters);
+        if (!chapters || !chapters.length) return;
+        book.chapters = chapters;
+        book.totalChapterNum = chapters.length;
+        book.tocAt = Date.now();
+        book.tocVia = 'client-task';
+        try { store.upsertBook(book); } catch { /* ignore */ }
+        try { db.recordToc(book.bookUrl, book.origin || '', chapters); } catch { /* ignore */ }
+        events.broadcast({ type: 'toc', bookUrl: book.bookUrl, total: chapters.length, changed: true, tocAt: book.tocAt });
+      })
+      .catch(() => { /* 客户端超时/失败时保留旧目录 */ });
+    return json(res, 200, { ok: true, jobId: job.id, devices: online.length, bookUrl: book.bookUrl });
+  }
+
   // App 上传封面：JSON {bookUrl, data(base64)} 或 raw image + ?bookUrl=
   if (p === '/api/m/cover' && method === 'POST') {
     const bookUrl = searchParams.get('bookUrl') || '';

@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.22
+version=4.0.23
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=修复 4.0.21 /api/health 崩溃（parsepool stats 引用未定义 task）
+changelog=书架更多新增「发起 TOC」：POST /api/toc/remote 下发目录任务到在线大屏/客户端，回传后落库并广播；无设备时回退本机刷新
