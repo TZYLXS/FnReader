@@ -1,5 +1,7 @@
 # 软总线调试工具（Android APK）
 
+> 适用版本：FnReader 4.0.16+（调试 APK 与正式版同 tag）
+
 一个独立的小 App，用来手动连接 FnReader 服务端，**可视化软总线（Soft Bus）**的工作状态：
 谁在线、领了什么任务（search / toc / content / bookinfo / ebook-parse）、payload 长什么样、
 回传的内容是什么、服务端是否收到。
@@ -11,7 +13,7 @@
 Release 里已经挂好现成 APK：
 
 ```
-https://github.com/TZYLXS/FnReader/releases/download/v2.6.11/bus-debug.apk
+https://github.com/TZYLXS/FnReader/releases/download/v4.0.16/bus-debug.apk
 ```
 
 也由 GitHub Actions 自动构建（`.github/workflows/build-bus-debug.yml`），

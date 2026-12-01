@@ -1,5 +1,7 @@
 # fnOS FPK 打包与上架指南（官方规范整理）
 
+> 适用版本：FnReader 4.0.16+（内置 Node v22.12）
+
 > 本文根据 fnOS（飞牛 OS）官方应用包规范与 `fnpack` / `appcenter-cli` 的实际行为整理，
 > 面向想把 Web 服务（Node / Python / 静态站点）打成 FPK 安装到 fnOS 的开发者。
 > 文末附本项目「阅读（legado-web）」的完整实例。
