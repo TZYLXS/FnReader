@@ -604,13 +604,13 @@ App 除了回传进度，还可以把**封面图片**和**书源**一并推到 N
 
 ```http
 POST /api/m/cover      X-Api-Token: …
-{ "bookUrl": "https://…", "mime": "image/jpeg", "data": "<base64>" }
+{ "bookUrl": "https://…", "mime": "image/jpeg", "data": "<base64>", "coverVer": 1764556800123 }
 ```
 
 **B. 直接传二进制**（更省内存）
 
 ```http
-POST /api/m/cover?bookUrl=https%3A%2F%2F…   X-Api-Token: …
+POST /api/m/cover?bookUrl=https%3A%2F%2F…&v=1764556800123   X-Api-Token: …
 Content-Type: image/png
 <二进制图片>
 ```
@@ -619,14 +619,17 @@ Content-Type: image/png
 
 ```json
 { "ok": true, "coverUrl": "http://192.168.5.114:1122/api/covers/5c1490be35afe31c.png",
-  "size": 70, "book": true }
+  "size": 70, "book": true, "coverVer": 1764556800123 }
 ```
 
-- 图片存到应用数据目录 `covers/`，文件名是 `bookUrl` 的 SHA1 前 16 位
+- 图片存到应用数据目录 `covers/`；文件名 = `sha1(bookUrl + "|" + coverVer)` 前 16 位
+- **换封面必须带新的 `coverVer`（客户端毫秒时间戳）**，否则文件名不变，浏览器/客户端会继续用 7 天缓存
+- 不带 `coverVer`（4.0.16 及更早）行为不变，文件名仍是 `sha1(bookUrl)`，不会 400
 - `bookUrl` 命中书架里的书时，自动把该书的 `coverUrl` 改成这个本地地址（`book: true`）
 - 单张上限 8 MB；支持 png / jpeg / webp / gif
 
-封面读取：`GET /api/covers/<文件名>`（无需令牌，带 7 天缓存）。
+封面读取：`GET /api/covers/<文件名>`（无需令牌，`Cache-Control: max-age=604800`）。
+换封面时服务端会删除该书旧封面文件，并广播 `{type:"cover",bookUrl,coverUrl,coverVer}` 给 Web 端。
 
 ### 13.2 上传书源
 

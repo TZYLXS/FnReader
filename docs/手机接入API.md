@@ -108,3 +108,4 @@ curl -H "X-Api-Token: $TOKEN" "$BASE/api/m/content?url=<bookUrl>&index=0"
 - `POST /api/m/progress/batch` 响应新增 `skippedDeleted`
 - 电子书上传：`/api/m/ebook/upload` 支持 `.md`，可选 `bookUrl/tocHash/taskId/complete` 绑定到书源书；`tocHash` 在带 `bookUrl` 时必填
 - 令牌读取：已鉴权 `GET /api/secrets` 返回 `{apiToken,uploadToken}`
+- 封面：`POST /api/m/cover` 支持可选 `coverVer`（客户端毫秒时间戳），服务端按版本换文件名、删旧文件并广播封面更新；不带则兼容旧行为

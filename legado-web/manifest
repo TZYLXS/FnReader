@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.16
+version=4.0.17
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=本地书墓碑修复：local:// 同步尊重删除墓碑、force 才恢复；新增 addedBy 设备归属（books 与 progress/batch）；电子书章节上限改为可配，默认不限（3500 章实测入库）
+changelog=封面版本接口：/api/m/cover 支持 coverVer（文件名随版本、删旧文件、广播 cover）；Web 书架收到广播自动刷新封面；GET /api/books 返回 coverAt/coverSource

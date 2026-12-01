@@ -4153,7 +4153,7 @@ async function route(req, res, url) {
       try {
         const buf = Buffer.from(String(body.coverData).replace(/^data:[^;]+;base64,/, ''), 'base64');
         if (buf.length) {
-          coverUrl = saveCover(book.bookUrl, buf, body.coverMime || 'image/jpeg');
+          coverUrl = saveCover(book.bookUrl, buf, body.coverMime || 'image/jpeg', Number(body.coverVer) || 0);
           const ext = /png/i.test(body.coverMime || '') ? 'png' : /webp/i.test(body.coverMime || '') ? 'webp' : 'jpg';
           fs.writeFileSync(path.join(dir, `cover.${ext}`), buf);
         }
@@ -4266,14 +4266,25 @@ function legadoToParagraphs(rawText) {
   return { paragraphs, images };
 }
 
-/** 保存封面文件并返回可访问地址 */
-function saveCover(target, buf, mime) {
+/** 保存封面文件并返回可访问地址；ver 参与文件名，换封面才会得到新 URL */
+function saveCover(target, buf, mime, ver) {
   const ext = /png/i.test(mime) ? 'png' : /webp/i.test(mime) ? 'webp' : /gif/i.test(mime) ? 'gif' : 'jpg';
-  const name = crypto.createHash('sha1').update(String(target) || buf).digest('hex').slice(0, 16) + '.' + ext;
+  const seed = String(target) + (ver ? '|' + ver : '');
+  const name = crypto.createHash('sha1').update(seed).digest('hex').slice(0, 16) + '.' + ext;
   fs.mkdirSync(COVER_DIR, { recursive: true });
   fs.writeFileSync(path.join(COVER_DIR, name), buf);
   // 只存站内相对路径：绝对地址会随网卡/端口变化失效（历史 bug 的来源）
   return `/api/covers/${name}`;
+}
+
+/** 换封面后删除旧文件（只处理 /api/covers/<file>，失败忽略） */
+function removeOldCover(oldUrl, newUrl) {
+  if (!oldUrl || oldUrl === newUrl) return;
+  const m = /^\/api\/covers\/([^/?#]+)/.exec(String(oldUrl));
+  if (!m) return;
+  try {
+    fs.unlinkSync(path.join(COVER_DIR, path.basename(m[1])));
+  } catch { /* ignore */ }
 }
 
   // App 上传封面：JSON {bookUrl, data(base64)} 或 raw image + ?bookUrl=
@@ -4283,14 +4294,17 @@ function saveCover(target, buf, mime) {
     let buf = null;
     let mime = 'image/jpeg';
     let target = bookUrl;
+    let coverVer = 0;
 
     if (ctype.includes('application/json')) {
       const body = await readJson(req);
       if (!body || !body.data) return json(res, 400, { error: '缺少 data' });
       target = body.bookUrl || target;
       mime = body.mime || 'image/jpeg';
+      coverVer = Number(body.coverVer) || 0;
       buf = Buffer.from(String(body.data).replace(/^data:[^;]+;base64,/, ''), 'base64');
     } else {
+      coverVer = Number(searchParams.get('v') || searchParams.get('coverVer')) || 0;
       buf = await new Promise((resolve, reject) => {
         const chunks = [];
         let size = 0;
@@ -4310,21 +4324,18 @@ function saveCover(target, buf, mime) {
     }
 
     if (!buf || !buf.length) return json(res, 400, { error: '封面为空' });
-    const ext = /png/i.test(mime) ? 'png' : /webp/i.test(mime) ? 'webp' : /gif/i.test(mime) ? 'gif' : 'jpg';
-    const name = crypto.createHash('sha1').update(target || buf).digest('hex').slice(0, 16) + '.' + ext;
-    fs.mkdirSync(COVER_DIR, { recursive: true });
-    fs.writeFileSync(path.join(COVER_DIR, name), buf);
-
-    const coverUrl = `/api/covers/${name}`;
+    const coverUrl = saveCover(target, buf, mime, coverVer);
     const book = target ? store.findBook(target) : null;
     if (book) {
+      const oldCover = book.coverUrl;
       book.coverUrl = coverUrl;
       book.coverSource = 'client';
       book.coverAt = Date.now();
       store.upsertBook(book);
-      events.broadcast({ type: 'cover', bookUrl: book.bookUrl, via: 'app' });
+      removeOldCover(oldCover, coverUrl);
+      events.broadcast({ type: 'cover', bookUrl: book.bookUrl, coverUrl, coverVer, via: 'app' });
     }
-    return json(res, 200, { ok: true, coverUrl, size: buf.length, book: !!book });
+    return json(res, 200, { ok: true, coverUrl, size: buf.length, book: !!book, coverVer });
   }
 
   // App 上传书籍：把手机本地加的书推到 NAS 书架
@@ -4369,7 +4380,7 @@ function saveCover(target, buf, mime) {
       if (item.coverData) {
         try {
           const buf = Buffer.from(String(item.coverData).replace(/^data:[^;]+;base64,/, ''), 'base64');
-          if (buf.length) inlineCover = saveCover(bookUrl, buf, item.coverMime || 'image/jpeg');
+          if (buf.length) inlineCover = saveCover(bookUrl, buf, item.coverMime || 'image/jpeg', Number(item.coverVer) || 0);
         } catch {
           /* 忽略坏图片 */
         }
@@ -4378,6 +4389,7 @@ function saveCover(target, buf, mime) {
       if (existing) {
         // 客户端封面优先：inlineCover（base64）> 可用 coverUrl > 已有封面
         const clientCover = inlineCover || usableClientCover(item.coverUrl);
+        if (clientCover) { existing.coverSource = 'client'; existing.coverAt = Date.now(); }
         const nextCover = clientCover || existing.coverUrl || '';
         store.upsertBook({
           ...existing,

@@ -179,3 +179,4 @@ curl -X POST "http://10.5.4.70:1122/api/m/ebook/upload?name=%E8%9B%8A%E7%9C%9F%E
 - 服务端不再限制 3000 章（`ebookMaxChapters` 默认 0 不限）
 - 上传令牌与访问令牌分离，不要把 apiToken 当 uploadToken 用
 - 日志里不要打印完整 token
+- 封面：`POST /api/m/cover` 支持可选 `coverVer`（客户端毫秒时间戳），服务端按版本换文件名、删旧文件并广播封面更新；不带则兼容旧行为

@@ -67,6 +67,20 @@
 | POST | `/api/m/progress` `/api/m/progress/batch` | ✅ | 进度上报（本地书含 `skippedDeleted`） |
 | POST | `/api/progress` | ✅ | Web 端进度保存 |
 
+### 4.1 封面上报 POST /api/m/cover
+
+```json
+{ "bookUrl": "https://…", "mime": "image/jpeg", "data": "<base64>", "coverVer": 1764556800123 }
+```
+
+或二进制：`POST /api/m/cover?bookUrl=…&v=<coverVer>`（`Content-Type: image/*`）
+
+- 上限 8 MB，支持 png/jpeg/webp/gif
+- `coverVer` 可选；带新版本号时文件名变化，避免 7 天强缓存
+- 返回 `{ok, coverUrl, size, book, coverVer}`；命中书架会更新 `coverUrl/coverAt/coverSource`
+- 不带 `coverVer` 时行为与旧版一致（文件名 `sha1(bookUrl)`）
+- 服务端会删除旧封面文件，并广播 `cover` 事件给 Web
+
 ## 5. 搜索、目录、正文
 
 | 方法 | 路径 | 鉴权 | 说明 |
@@ -113,7 +127,7 @@
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
 | POST | `/api/m/cache` | ✅ | 上报章节缓存（.nb 合并） |
-| POST | `/api/m/cover` | ✅ | 上报封面 |
+| POST | `/api/m/cover` | ✅ | 上报封面（支持 `coverVer`，详见下方） |
 | POST | `/api/cache/dedupe` | ✅ | 缓存去重 |
 | GET | `/api/books/cache` | ✅ | 书架缓存统计 |
 
@@ -144,7 +158,7 @@
 | GET | `/api/download/dirs` | ✅ | 可选目录 |
 | GET | `/api/downloads` | ✅ | 下载列表 |
 | GET | `/api/image?url=` | ✅ | 图片代理（私网拦截） |
-| GET | `/api/covers/<file>` | ⚪ | 封面静态 |
+| GET | `/api/covers/<file>` | ⚪ | 封面静态（`max-age=604800`，换封面必须换文件名） |
 | POST | `/api/covers/refresh` | ✅ | 批量刷新封面 |
 | POST | `/api/covers/refetch` | ✅ | 重新抓取封面 |
 | POST | `/api/export/books-txt` | ✅ | 导出书架 TXT |

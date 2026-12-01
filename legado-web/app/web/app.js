@@ -155,6 +155,15 @@ function connectEvents() {
       } catch {
         return;
       }
+      // App 换封面：服务端广播带新 coverUrl，Web 就地刷新，避免等 7 天缓存
+      if (msg.type === 'cover') {
+        state.coverVer = Date.now();
+        const b = (state.books || []).find((x) => x.bookUrl === msg.bookUrl);
+        if (b && msg.coverUrl) b.coverUrl = msg.coverUrl;
+        if (location.hash.startsWith('#/shelf')) renderShelf();
+        toast('App 已更新封面');
+        return;
+      }
       if (msg.type !== 'progress') return;
       const book = (state.books || []).find((b) => b.bookUrl === msg.bookUrl);
       if (book) {
