@@ -275,3 +275,20 @@ apksigner sign --ks bus-debug.jks --ks-key-alias busdebug \
 - `/api/bus`、`/api/m/bus` 返回设备 `score`（仅服务端计算，30 秒同步一次），设置 → 手机接入 可折叠查看
 - 设备 24 小时无心跳自动剔除；`POST /api/bus/device?id=` 可手动移除
 - TRE 自动发现会合并软总线 `model=windows/tre@ip:port` 设备，后台每 5 分钟探测
+
+## 4.0.x 验收补充
+
+```bash
+# 设备与评分（需令牌）
+curl -s -H "X-Api-Token: $TOKEN" http://<nas>:1122/api/m/bus | jq '.devices[] | {id,model,score,lastSeen}'
+
+# 手动移除设备
+curl -s -X POST -H "X-Api-Token: $TOKEN" "http://<nas>:1122/api/bus/device?id=<id>"
+
+# TRE 是否被自动发现
+curl -s -H "X-Api-Token: $TOKEN" http://<nas>:1122/api/tre/discover
+```
+
+- 评分只由服务端计算，App 改不了；分数 30 秒同步一次
+- 设备列表折叠在 设置 → 手机接入；24 小时无心跳自动消失
+- TRE 端点通过 `model=windows/tre@ip:port` 上报或 `/24` 扫描发现
