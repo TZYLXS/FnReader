@@ -1,6 +1,6 @@
 # App 同步接口
 
-> 适用版本：FnReader 4.0.16+（历史章节保留，新增 §19/§20）
+> 适用版本：FnReader 4.0.17+（历史章节保留，新增 §19/§20）
 
 这份文档面向**要在别的客户端里复刻书架**的开发者（或让 AI 写客户端时的输入）。
 一次请求就能拿到：书架、阅读进度、书源配置。
@@ -624,7 +624,7 @@ Content-Type: image/png
 
 - 图片存到应用数据目录 `covers/`；文件名 = `sha1(bookUrl + "|" + coverVer)` 前 16 位
 - **换封面必须带新的 `coverVer`（客户端毫秒时间戳）**，否则文件名不变，浏览器/客户端会继续用 7 天缓存
-- 不带 `coverVer`（4.0.16 及更早）行为不变，文件名仍是 `sha1(bookUrl)`，不会 400
+- 不带 `coverVer`（4.0.17 及更早）行为不变，文件名仍是 `sha1(bookUrl)`，不会 400
 - `bookUrl` 命中书架里的书时，自动把该书的 `coverUrl` 改成这个本地地址（`book: true`）
 - 单张上限 8 MB；支持 png / jpeg / webp / gif
 
@@ -1348,7 +1348,7 @@ POST /api/connect/pair
 
 响应新增 `bind`：`{bound:true,...}` 或 `{bound:false,reason:'toc-mismatch',currentTocHash,incomingTocHash}`。绑定后 `/api/content` 返回 `via:'local-md'`。
 
-### 20 本地书删除墓碑与设备归属（4.0.16+）
+### 20 本地书删除墓碑与设备归属（4.0.17+）
 
 - `POST /api/m/books` 的 `localFile=true` / `local://` 条目现在同样受删除墓碑约束：
   - 删除后客户端再同步，返回 `skippedDeleted+1`，不会重建
