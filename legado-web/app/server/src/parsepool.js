@@ -162,7 +162,7 @@ class ParsePool {
       completed: this.completed,
       failed: this.failed,
       timeouts: this.timeouts,
-      taskTimeoutMs: taskTimeout(task),
+      taskTimeoutMs: TASK_TIMEOUT_MS,
     };
   }
 
