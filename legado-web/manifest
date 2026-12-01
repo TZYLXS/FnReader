@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.18
+version=4.0.19
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=修复超长单章书籍一打开就卡死：paragraphsToMarkdown 旧实现是 O(n²)，6.9 万段的整本单章要烧几分钟 CPU，改为线性拼接后 0.6 秒返回；书源解析全部下放 worker 并加 30 秒任务超时，卡住即重建 worker，主线程不再被单本书的规则拖死；/api/content 遇空目录返回 409 needToc（后台解析，失败的书 10 分钟内不自动重试）
+changelog=修超长单章打开后浏览器卡死：/api/content 支持 p0/pn 分段下发，网页端先画 800 段、滚到底部自动续拉，单次响应从 43MB 降到 0.6MB；分段只在网页端启用，App 与第三方不带 p0/pn 仍一次返回全章，接口保持兼容；分段响应附带 paraTotal/hasMore/nextPara，页面底部显示「已显示 X / Y 段」进度

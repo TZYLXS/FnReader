@@ -2461,6 +2461,39 @@ const TOC_TIMEOUT_MS = Number(process.env.LEGADO_TOC_TIMEOUT_MS || 45000);
 const TOC_COOLDOWN_MS = Number(process.env.LEGADO_TOC_COOLDOWN_MS || 600000);
 const tocFailures = new Map();
 
+// 4.0.19：单章分段下发。
+// 背景：整本 txt 被 python 引擎压成一章时，一章能有 6~7 万段、40MB JSON（paragraphs + markdown 双份）。
+// 服务端不卡了，但浏览器拿到 69k 段落去拼 markdown、建 DOM 会把页面直接拖死（表现为刷新后一片黑/无响应）。
+// 所以 /api/content 支持 p0/pn 分段：每段默认 800 段、约 12 万字，返回 paraTotal / hasMore，
+// 前端按需续拉，单次响应控制在 1MB 以内。不传 p0/pn 时仍按老逻辑一次给全（兼容 App/第三方）。
+const CONTENT_CHUNK_PARAS = Number(process.env.LEGADO_CONTENT_CHUNK_PARAS || 800);
+const CONTENT_CHUNK_CHARS = Number(process.env.LEGADO_CONTENT_CHUNK_CHARS || 120000);
+
+/** 把一整个超长章节按 p0/pn 切成一段，段落数组 + markdown 都只算这一段，顺带给前端补齐分页元信息 */
+function sliceContentPayload(payload, { p0, pn, chunked }) {
+  const paragraphs = payload && Array.isArray(payload.paragraphs) ? payload.paragraphs : null;
+  if (!paragraphs) return payload;
+  const total = paragraphs.length;
+  if (!chunked || total <= pn && p0 === 0) {
+    return { ...payload, paraTotal: total, paraStart: 0, paraCount: total, hasMore: false, nextPara: 0 };
+  }
+  const start = Math.min(p0, total);
+  let end = Math.min(total, start + pn);
+  let chars = 0;
+  for (let i = start; i < end; i++) {
+    const p = paragraphs[i];
+    chars += (typeof p === 'string' ? p : (p && p.t) || '').length;
+    if (chars > CONTENT_CHUNK_CHARS && i > start) {
+      end = i + 1;
+      break;
+    }
+  }
+  const slice = paragraphs.slice(start, end);
+  const out = { ...payload, paragraphs: slice, paraTotal: total, paraStart: start, paraCount: slice.length, hasMore: end < total, nextPara: end < total ? end : 0 };
+  if (typeof payload.markdown === 'string') out.markdown = paragraphsToMarkdown(slice);
+  return out;
+}
+
 function tocFailInfo(bookUrl) {
   const key = String(bookUrl || '');
   if (!key) return null;
@@ -5521,6 +5554,13 @@ function removeOldCover(oldUrl, newUrl) {
     const bookUrl = searchParams.get('url');
     const index = Number(searchParams.get('index') || 0);
     const pageMode = searchParams.get('mode') === 'page';
+    // 4.0.19：p0/pn 分段拉取（超长单章用），不传则保持老行为一次给全
+    const p0Raw = searchParams.get('p0');
+    const pnRaw = searchParams.get('pn');
+    const chunked = p0Raw !== null || pnRaw !== null;
+    const p0 = Math.max(0, Number(p0Raw || 0) || 0);
+    const pn = Math.max(1, Number(pnRaw || CONTENT_CHUNK_PARAS) || CONTENT_CHUNK_PARAS);
+    const sendContent = (payload) => json(res, 200, sliceContentPayload(payload, { p0, pn, chunked }));
     if (pageMode) {
       const shaP = ebookRender.parseUrl(bookUrl) || (store.findBook(bookUrl) && store.findBook(bookUrl).localEbook && store.findBook(bookUrl).localEbook.sha1) || '';
       const count = shaP ? ebookPages.pageCount(store.dataDir, shaP) : 0;
@@ -5557,7 +5597,7 @@ function removeOldCover(oldUrl, newUrl) {
       try {
         const md = ebookRender.content(store.dataDir, shelfBookContent.localMd.sha1, index);
         if (md) {
-          return json(res, 200, {
+          return sendContent({
             ...md,
             title: md.title || (shelfBookContent.chapters[index] && shelfBookContent.chapters[index].title) || '',
             markdown: Array.isArray(md.paragraphs) ? paragraphsToMarkdown(md.paragraphs) : (md.markdown || ''),
@@ -5570,14 +5610,14 @@ function removeOldCover(oldUrl, newUrl) {
     if (shelfBookContent && shelfBookContent.localEbook && shelfBookContent.contentSource !== 'source') {
       const sha = shelfBookContent.localEbook.sha1;
       const data = ebookRender.content(store.dataDir, sha, index);
-      if (data) return json(res, 200, { ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '', contentSource: 'local' });
+      if (data) return sendContent({ ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '', contentSource: 'local' });
       const local = ebookRender.toc(store.dataDir, sha);
       if (local && (local.status === 'toc-only' || local.status === 'partial')) {
         // 先让在线设备补这一章（App 有原文件，能按 index 取章）
         const got = await requestChapterFromDevice(sha, index, 20000);
         if (got.ok) {
           const data2 = ebookRender.content(store.dataDir, sha, index);
-          if (data2) return json(res, 200, { ...data2, markdown: Array.isArray(data2.paragraphs) ? paragraphsToMarkdown(data2.paragraphs) : '', contentSource: 'local', deviceFetched: true });
+          if (data2) return sendContent({ ...data2, markdown: Array.isArray(data2.paragraphs) ? paragraphsToMarkdown(data2.paragraphs) : '', contentSource: 'local', deviceFetched: true });
         }
         return json(res, 200, { needChapter: index, sha1: sha, status: local.status, via: 'ebook-local-miss' });
       }
@@ -5593,13 +5633,13 @@ function removeOldCover(oldUrl, newUrl) {
           const got = await requestChapterFromDevice(ebookShaC, index, 20000);
           if (got.ok) {
             const data2 = ebookRender.content(store.dataDir, ebookShaC, index);
-            if (data2) return json(res, 200, { ...data2, markdown: Array.isArray(data2.paragraphs) ? paragraphsToMarkdown(data2.paragraphs) : '', deviceFetched: true });
+            if (data2) return sendContent({ ...data2, markdown: Array.isArray(data2.paragraphs) ? paragraphsToMarkdown(data2.paragraphs) : '', deviceFetched: true });
           }
           return json(res, 200, { needChapter: index, sha1: ebookShaC, status: local.status, via: 'ebook-local-miss' });
         }
         return json(res, 404, { error: '章节不存在' });
       }
-      return json(res, 200, { ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '' });
+      return sendContent({ ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '' });
     }
     const book = resolveShelfBook(bookUrl);
     if (!book) return json(res, 404, { error: '书籍不存在' });
@@ -5612,7 +5652,7 @@ function removeOldCover(oldUrl, newUrl) {
         const cached = chapterCache.get(chapter.url);
         const paragraphs = cached || (await getArticle(chapter.url));
         if (!cached) rememberChapter(chapter.url, paragraphs);
-        return json(res, 200, { title: chapter.title, paragraphs, cached: !!cached });
+        return sendContent({ title: chapter.title, paragraphs, cached: !!cached });
       } catch (e) {
         return json(res, 502, { error: '抓取原文失败：' + (e.message || e) });
       }
@@ -5656,7 +5696,7 @@ function removeOldCover(oldUrl, newUrl) {
     }
     const title = cleaned.title;
     const paragraphs = finalParagraphs;
-    return json(res, 200, {
+    return sendContent({
       title,
       index,
       total: book.chapters.length,

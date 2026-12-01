@@ -1671,7 +1671,8 @@ async function loadChapter(index) {
       r.index = data.page - 1;
     }
   } else {
-    data = await api(`/content?url=${encodeURIComponent(r.book.bookUrl)}&index=${index}`).catch((e) => ({ error: e.message }));
+    // 4.0.19：分段拉取。超长单章（几万段/40MB）一次取全会把浏览器拖死，首屏只要 800 段
+    data = await api(`/content?url=${encodeURIComponent(r.book.bookUrl)}&index=${index}&p0=0&pn=800`).catch((e) => ({ error: e.message }));
   }
   if (r.index !== index) return;
   if (data.error) {
@@ -1687,7 +1688,19 @@ async function loadChapter(index) {
       : (r.chapters[index] && r.chapters[index].title) || (data.title || '');
   article.appendChild(h);
   const useMarkdown = state.config.markdown !== false && typeof window.renderMarkdown === 'function' && !r.pageMode;
-  if (useMarkdown) {
+  if (data.hasMore) {
+    // 超长单章：分段增量渲染，先画 800 段，滚到接近底部再续拉下一段（避免一次建几万个 DOM 节点卡死浏览器）
+    const body = document.createElement('div');
+    body.className = useMarkdown ? 'markdown-body' : '';
+    article.appendChild(body);
+    const tip = document.createElement('div');
+    tip.style.cssText = 'color:#8a8a8a;font-size:12px;line-height:1.8;padding:14px 0 4px;text-align:center';
+    article.appendChild(tip);
+    const sentinel = document.createElement('div');
+    sentinel.style.cssText = 'height:1px;width:100%';
+    article.appendChild(sentinel);
+    mountChunkLoader({ body, tip, sentinel, data, index, r });
+  } else if (useMarkdown) {
     // 把段落按 Markdown 语法整体排版（标题/引用/列表/代码块可跨段生效）
     const md = typeof window.paragraphsToMarkdown === 'function'
       ? window.paragraphsToMarkdown(data.paragraphs || [])
@@ -1734,6 +1747,80 @@ async function loadChapter(index) {
   requestAnimationFrame(toTop);
   setTimeout(toTop, 60);
   saveProgress();
+}
+
+/** 超长单章的增量加载器：保持滚动位置不跳，滚到底部附近自动续拉下一段（4.0.19） */
+function mountChunkLoader({ body, tip, sentinel, data, index, r }) {
+  const total = Number(data.paraTotal || 0);
+  const pn = Number(data.paraCount || 0) || 800;
+  const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+  let loaded = Number(data.paraStart || 0) + Number((data.paragraphs || []).length);
+  let next = Number(data.nextPara || 0);
+  let busy = false;
+  const paint = (msg) => {
+    if (msg) {
+      tip.textContent = msg;
+      return;
+    }
+    tip.textContent = next
+      ? `已显示 ${fmt(loaded)} / ${fmt(total)} 段，继续下滑自动加载`
+      : `已显示全部 ${fmt(total)} 段`;
+  };
+  const fill = (paras) => {
+    const frag = document.createDocumentFragment();
+    for (const p of paras || []) {
+      if (p && typeof p === 'object' && p.k === 'img' && p.t) {
+        const img = document.createElement('img');
+        img.className = 'page-img';
+        img.loading = 'lazy';
+        const raw = String(p.t);
+        img.src = raw.startsWith('/api/') ? '.' + raw : raw;
+        frag.appendChild(img);
+        continue;
+      }
+      const el = document.createElement('p');
+      el.textContent = typeof p === 'string' ? p : (p && p.t) || '';
+      frag.appendChild(el);
+    }
+    body.appendChild(frag);
+  };
+  const more = async () => {
+    if (busy || !next) return;
+    if (state.reader !== r || r.index !== index || !document.body.contains(sentinel)) return;
+    busy = true;
+    paint(`正在加载 ${fmt(loaded)} / ${fmt(total)} 段…`);
+    try {
+      const res = await api(`/content?url=${encodeURIComponent(r.book.bookUrl)}&index=${index}&p0=${next}&pn=${pn}`);
+      if (state.reader !== r || r.index !== index) return;
+      const list = Array.isArray(res.paragraphs) ? res.paragraphs : [];
+      if (list.length) {
+        fill(list);
+        loaded += list.length;
+      }
+      next = res.hasMore ? Number(res.nextPara || 0) : 0;
+    } catch (e) {
+      next = 0;
+      busy = false;
+      paint(`加载失败：${e && e.message ? e.message : '未知错误'}（已显示 ${fmt(loaded)} / ${fmt(total)} 段）`);
+      return;
+    }
+    busy = false;
+    paint();
+  };
+  fill(data.paragraphs);
+  paint();
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) more();
+      },
+      { rootMargin: '600px 0px' }
+    );
+    io.observe(sentinel);
+  } else {
+    tip.style.cursor = 'pointer';
+    tip.onclick = more;
+  }
 }
 
 /** 顶部书名、底部进度、进度条 */
