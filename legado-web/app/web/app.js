@@ -5,6 +5,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
 const toastEl = $('#toast');
+let readerGestureDestroy = null;
 
 function coverSrc(url, bookUrl) {
   if (!url) return '';
@@ -233,6 +234,15 @@ async function router() {
     state.search.running = false;
   }
   window.scrollTo(0, 0);
+  // P2-5：离开阅读页时解绑键盘/手势监听，避免返回后重复绑定导致一键翻两章
+  if (!reading && readerGestureDestroy) {
+    try {
+      readerGestureDestroy();
+    } catch {
+      /* ignore */
+    }
+    readerGestureDestroy = null;
+  }
   let rendered;
   if (path === '/shelf') rendered = renderShelf();
   else if (path === '/search') rendered = renderSearch();
@@ -1565,7 +1575,16 @@ function renderReaderShell() {
   $('#next').onclick = () => gotoChapter(state.reader.index + 1);
   $('#reader-settings').onclick = openReaderSettings;
   if (window.ReaderGestures && $('#article-wrap')) {
-    window.ReaderGestures.bind($('#article-wrap'), {
+    // 重复打开阅读页时先解绑上一轮，否则 keydown 会叠加成一次翻两章
+    if (readerGestureDestroy) {
+      try {
+        readerGestureDestroy();
+      } catch {
+        /* ignore */
+      }
+      readerGestureDestroy = null;
+    }
+    readerGestureDestroy = window.ReaderGestures.bind($('#article-wrap'), {
       navigate: (delta) => {
         const rr = state.reader;
         if (!rr) return;
@@ -1964,35 +1983,72 @@ function mountChunkLoader({ body, tip, sentinel, data, index, r }) {
   }
 }
 
+/** P1-2：取当前滚动偏移。阅读页在部分主题下由 body 承担滚动，window.scrollY 恒为 0 */
+function scrollYNow() {
+  return (
+    (window.scrollY || 0) ||
+    (document.scrollingElement ? document.scrollingElement.scrollTop : 0) ||
+    (document.body ? document.body.scrollTop : 0) ||
+    0
+  );
+}
+
+/** P1-2：写入滚动偏移，同时覆盖 body / documentElement 两种滚动容器 */
+function setScrollYNow(y) {
+  const target = Math.max(0, Number(y) || 0);
+  window.scrollTo(0, target);
+  if (document.scrollingElement) document.scrollingElement.scrollTop = target;
+  if (document.body) document.body.scrollTop = target;
+}
+
 /** P1-2：把当前滚动位置换算成本章内的段落偏移（0..paraTotal） */
 function currentParaPos(r, fallback) {
   const article = $('#article');
   const total = Number((r && r.paraTotal) || 0);
   if (!article || !total) return Math.max(0, Number(fallback) || 0);
-  const rect = article.getBoundingClientRect();
-  const docTop = rect.top + (window.scrollY || document.documentElement.scrollTop || 0);
-  const y = window.scrollY || document.documentElement.scrollTop || 0;
+  const y = scrollYNow();
+  const paras = article.querySelectorAll('p');
+  if (paras.length) {
+    let idx = 0;
+    for (let i = 0; i < paras.length; i++) {
+      const top = paras[i].getBoundingClientRect().top + y;
+      if (top <= y + 8) idx = i;
+      else break;
+    }
+    return Math.max(0, Math.min(total - 1, idx));
+  }
+  // 纯图片章没有 p，退回按文章高度比例估算
+  const docTop = article.getBoundingClientRect().top + y;
   const passed = Math.max(0, y - docTop);
-  const h = Math.max(1, rect.height);
-  const ratio = Math.min(1, passed / h);
+  const ratio = Math.min(1, passed / Math.max(1, article.offsetHeight));
   return Math.max(0, Math.min(total - 1, Math.round(ratio * total)));
 }
 
-/** P1-2：滚到本章第 pos 段（按段落比例映射到像素位置） */
+/** P1-2：滚到本章第 pos 段（优先按真实段落定位，段落未加载时按比例兜底） */
 function scrollToPara(pos, total) {
   const r = state.reader;
   const article = $('#article');
   if (!r || !article) return;
   const denom = Number(total || r.paraTotal || 0);
   if (!denom) return;
-  const ratio = Math.max(0, Math.min(1, Number(pos) / denom));
-  const docTop = article.getBoundingClientRect().top + (window.scrollY || 0);
-  const target = Math.max(0, docTop + ratio * article.scrollHeight - 6);
+  const y = scrollYNow();
+  const paras = article.querySelectorAll('p');
+  const want = Math.max(0, Number(pos) || 0);
+  const idx = paras.length ? Math.min(want, paras.length - 1) : 0;
+  let target;
+  if (paras.length) {
+    const docTop = paras[idx].getBoundingClientRect().top + y;
+    target = Math.max(0, docTop - 6);
+  } else {
+    const ratio = Math.max(0, Math.min(1, want / denom));
+    const artTop = article.getBoundingClientRect().top + y;
+    target = Math.max(0, artTop + ratio * article.offsetHeight - 6);
+  }
   r.restoring = true;
-  window.scrollTo(0, target);
+  setScrollYNow(target);
   const wrap = article.closest('.article-wrap');
   if (wrap) wrap.scrollTop = 0;
-  r.pos = Math.max(0, Number(pos) || 0);
+  r.pos = idx;
   updateReaderMeta();
   setTimeout(() => {
     r.restoring = false;
@@ -2078,6 +2134,8 @@ function onReaderScroll() {
   });
 }
 window.addEventListener('scroll', onReaderScroll, { passive: true });
+// 阅读页在 body 承担滚动时不会触发 window 的 scroll，用文档捕获兜住
+document.addEventListener('scroll', onReaderScroll, { passive: true, capture: true });
 
 async function openSwitchSource(srcBook) {
   const r = state.reader;
