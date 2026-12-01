@@ -59,3 +59,11 @@
 | 打开书提示「不在书架中」 | 直接访问了旧的书签；回搜索重新点开一次即可自动入架 |
 | 封面空白 | 封面走 `/api/m/cover` 代理，源站防盗链或封面抓不到时会留空，不影响阅读 |
 | 4.4 上 TLS 握手失败 | App 已内置 TLSv1.2 强制开启；仍失败说明书源站点只支持 TLS1.3，需要服务端代抓（飞牛侧已代抓，正常不会出现） |
+
+## 4.0.x 客户端接入变化
+
+- 默认「广域网模式」：`/api/m/*` 仍用 `X-Api-Token`，浏览器需 `POST /api/login` 换 HttpOnly cookie；公开接口仅 `/api/health`、`/api/login`、`/api/connect/pair`
+- 扫码接入：二维码 payload 改为 `{v,type,name,base,pairToken,expiresAt,caps,at}`，App 扫码后 `POST /api/connect/pair {pairToken,name}` 换 token；pairToken 10 分钟、单次、按 IP 限流
+- 上传令牌独立：`/api/config` 不再返回 `uploadToken`，改用已鉴权的 `GET /api/secrets`；令牌会轮换
+- 本地书上报可带 `localFile:true`、`fileName`、`x-device-id`；服务端回传 `addedBy` 与 `skippedDeleted`
+- 访问模式可在 设置 → 手机接入 切换 lan/wan；CORS 只对同源放行

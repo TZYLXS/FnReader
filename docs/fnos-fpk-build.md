@@ -369,3 +369,10 @@ install_dep_apps = nodejs_v26>26.0
 - 不再依赖 `java-21-openjdk`：Java 引擎已移除，目录规范化改由 Python 完成
 - Python 规则引擎不声明依赖：fpk 内已带 `server/python/vendor`（lxml/cssselect/requests 等）与 `server/lib/libatomic.so.1`（v26 缺库兜底）
 - 系统按列表顺序安装；依赖缺失/损坏时应用仍能启动，`cmd/main` 会自动探测可用 Node 并在 Java 不可用时回落 Node 目录解析
+
+## 4.0.x 打包变化
+
+- FPK 内置 Node v22.12 linux-x64 运行时（`app/server/runtime/node`），manifest 不再依赖 `nodejs_v26`
+- `cmd/main` 优先使用内置 runtime；Node 22 启动加 `--experimental-sqlite`（SQLite 记录）
+- 构建脚本 `tools/build-fpk.sh` / `build-debug.sh` 负责 stage runtime 与 `libatomic.so.1`
+- FPK 体积约 57 MB；CI `build-fpk.yml` 先下载 Node 运行时再打包

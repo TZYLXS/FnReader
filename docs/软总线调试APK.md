@@ -269,3 +269,9 @@ apksigner sign --ks bus-debug.jks --ks-key-alias busdebug \
 - `docs/APP同步接口.md`（8.x 软总线章节，完整字段）
 - `docs/手机接入API.md`（token 获取、接口前缀）
 - `docs/fnos-fpk-build.md`（服务端打包与部署）
+
+## 4.0.x 设备与评分
+
+- `/api/bus`、`/api/m/bus` 返回设备 `score`（仅服务端计算，30 秒同步一次），设置 → 手机接入 可折叠查看
+- 设备 24 小时无心跳自动剔除；`POST /api/bus/device?id=` 可手动移除
+- TRE 自动发现会合并软总线 `model=windows/tre@ip:port` 设备，后台每 5 分钟探测

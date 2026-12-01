@@ -96,3 +96,13 @@ curl -H "X-Api-Token: $TOKEN" "$BASE/api/m/content?url=<bookUrl>&index=0"
 - 正文：复用 `/api/m/content`，返回 `paragraphs` 数组，书源规则为 `$.paragraphs[*]`
 
 设置页「阅读 APK 接入」会直接显示可复制的导入链接和 JSON 地址。
+
+## 4.0.x 鉴权与新增字段
+
+- 统一门禁：除 `/api/health`、`/api/login`、`/api/connect/pair` 外均需 `X-Api-Token`/`?token=`/登录 cookie；`/api/m/ebook/upload` 只认上传令牌
+- `POST /api/login {token}` → `Set-Cookie: fr_token=...; HttpOnly; SameSite=Lax`；`POST /api/logout` 退出
+- 本地书：`/api/m/books` 与 `/api/m/progress/batch` 接受 `localFile:true` + `fileName`，记录 `x-device-id` 到 `addedBy`
+- 删除墓碑：被删的本地书再上报返回 `skippedDeleted`，必须 `force:true` 才恢复
+- `POST /api/m/progress/batch` 响应新增 `skippedDeleted`
+- 电子书上传：`/api/m/ebook/upload` 支持 `.md`，可选 `bookUrl/tocHash/taskId/complete` 绑定到书源书；`tocHash` 在带 `bookUrl` 时必填
+- 令牌读取：已鉴权 `GET /api/secrets` 返回 `{apiToken,uploadToken}`
