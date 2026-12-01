@@ -1369,3 +1369,13 @@ POST /api/connect/pair
 - `refresh=1`：强制刷新并绕过 10 分钟失败冷却
 - `local=1`：跳过软总线手机解析（诊断）
 - 本地电子书 `ebook://` 也返回 `tocAt`
+
+### 20.y 加入书架即预热目录（4.0.21+）
+
+客户端只需调 `POST /api/m/books` 把书推进书架，**不需要再自己调 `/api/toc`**：
+
+- 服务端收到新书（`added`）后立刻进入目录预热队列：软总线设备在线时优先派 `toc` 任务给设备，拿不到再回落本机/python 解析
+- 成功后写 `tocAt`、`totalChapterNum`、磁盘 toc 缓存，并通过 SSE 广播 `{type:"toc",bookUrl,total,tocAt,reason:"add-book"}`
+- 失败按 30s / 90s / 300s 退避重试（可用 `LEGADO_TOC_WARM_RETRIES` 覆盖），重试期间绕过 10 分钟冷却
+- 同一本书去重，队列单并发、默认间隔 1.5s（`LEGADO_TOC_WARM_GAP_MS`），单次请求最多预热 20 本（`LEGADO_TOC_WARM_PER_BATCH`），避免整架恢复打爆第三方
+- `POST /api/books`（网页端）与 `POST /api/m/progress/batch` 顺手建的新书走同一队列

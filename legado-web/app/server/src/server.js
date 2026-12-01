@@ -2697,6 +2697,88 @@ function refreshTocInBackground(book, bookUrl) {
   })();
 }
 
+// ---------- 加书即预热目录（Web + APK 双端统一入口） ----------
+// 目标：任一入口「加入书架」都必定触发一次目录解析，且 refreshToc 内部优先走软总线（remoteToc），
+// 拿不到再回落本机/python。失败按退避重试，避免一次失败进 10 分钟冷却后再也不补。
+const TOC_WARM_GAP_MS = Number(process.env.LEGADO_TOC_WARM_GAP_MS || 1500);
+const TOC_WARM_PER_BATCH = Number(process.env.LEGADO_TOC_WARM_PER_BATCH || 20);
+const TOC_WARM_RETRIES = String(process.env.LEGADO_TOC_WARM_RETRIES || '30000,90000,300000')
+  .split(',')
+  .map((x) => Number(String(x).trim()))
+  .filter((n) => Number.isFinite(n) && n >= 0);
+const tocWarmQueue = [];
+const tocWarmPending = new Set(); // 排队中/执行中，避免同一本重复入队
+const tocWarmAttempts = new Map(); // bookUrl -> 已尝试次数
+let tocWarmActive = false;
+
+function scheduleTocWarm(bookUrl) {
+  const key = String(bookUrl || '').trim();
+  if (!/^https?:/i.test(key)) return false; // local:// / ebook:// 无需联网解析
+  if (tocWarmPending.has(key)) return false;
+  tocWarmPending.add(key);
+  tocWarmAttempts.delete(key);
+  tocWarmQueue.push({ url: key });
+  pumpTocWarm();
+  return true;
+}
+
+function pumpTocWarm() {
+  if (tocWarmActive || !tocWarmQueue.length) return;
+  tocWarmActive = true;
+  const job = tocWarmQueue.shift();
+  void tocWarmOne(job.url).finally(() => {
+    tocWarmActive = false;
+    const gap = setTimeout(pumpTocWarm, TOC_WARM_GAP_MS);
+    if (gap.unref) gap.unref();
+  });
+}
+
+async function tocWarmOne(bookUrl) {
+  tocWarmPending.delete(bookUrl);
+  const book = store.findBook(bookUrl);
+  if (!book) return;
+  if (Array.isArray(book.chapters) && book.chapters.length) {
+    if (!book.tocAt) {
+      book.tocAt = Date.now();
+      try { store.upsertBook(book); } catch { /* ignore */ }
+    }
+    return;
+  }
+  const attempts = (tocWarmAttempts.get(bookUrl) || 0) + 1;
+  tocWarmAttempts.set(bookUrl, attempts);
+  const started = Date.now();
+  try {
+    // force：绕过失败冷却，保证「加入书架」这一刻必定真正发起一次解析
+    const chapters = await ensureToc(book, { force: true });
+    if (!Array.isArray(chapters) || !chapters.length) throw new Error('目录为空');
+    book.chapters = chapters;
+    book.totalChapterNum = chapters.length;
+    book.tocAt = Date.now();
+    try { store.upsertBook(book); } catch { /* ignore */ }
+    try { db.recordToc(bookUrl, book.origin || '', chapters); } catch { /* ignore */ }
+    events.broadcast({ type: 'toc', bookUrl, total: chapters.length, changed: true, tocAt: book.tocAt, reason: 'add-book' });
+    logPush(`[legado-web] 加书预热目录：${book.name || bookUrl} → ${chapters.length} 章（via=${book.tocVia || 'local'}，${Date.now() - started}ms）`);
+    tocWarmAttempts.delete(bookUrl);
+  } catch (e) {
+    const next = TOC_WARM_RETRIES[attempts - 1];
+    const msg = String((e && e.message) || e);
+    if (next !== undefined) {
+      // 退避重试用独立定时器，不占队列，避免一本失败拖住后面新加的书
+      tocWarmPending.add(bookUrl);
+      const t = setTimeout(() => {
+        tocWarmPending.delete(bookUrl);
+        if (!tocWarmQueue.some((x) => x.url === bookUrl)) tocWarmQueue.push({ url: bookUrl });
+        pumpTocWarm();
+      }, next);
+      if (t.unref) t.unref();
+      logPush(`[legado-web] 加书预热目录失败（第 ${attempts} 次）：${bookUrl} ${msg}，${Math.round(next / 1000)}s 后重试`);
+    } else {
+      logPush(`[legado-web] 加书预热目录放弃：${bookUrl} ${msg}`);
+      tocWarmAttempts.delete(bookUrl);
+    }
+  }
+}
+
 // ---------- 「阅读」APK 接入：把飞牛书库包装成 Legado 书源 ----------
 // 思路：APK 侧不改代码，由服务端生成一份 Legado 书源（bookSource），
 // 书源把 搜索/详情/目录/正文 四个动作映射到 /api/m/legado/*，正文复用 /api/m/content。
@@ -4639,6 +4721,7 @@ function removeOldCover(oldUrl, newUrl) {
     let pending = 0;
     ensureTombstone();
     let skippedDeleted = 0;
+    const addedUrls = [];
     const deviceId = String(req.headers['x-device-id'] || req.headers['x-device'] || '').trim() || 'unknown';
     for (const item of list) {
       const bookUrl = String((item && item.bookUrl) || '').trim();
@@ -4718,11 +4801,16 @@ function removeOldCover(oldUrl, newUrl) {
           durChapterTime: Number(item.time || item.durChapterTime) || Date.now(),
           totalChapterNum: Number(item.totalChapterNum) || 0,
         });
+        addedUrls.push(bookUrl);
         added++;
       }
     }
     if (added) events.broadcast({ type: 'shelf', action: 'add', count: added, via: 'app' });
     if (added || updated) await dedupeShelf();
+    // 加书即预热目录：Web / APK 任一入口都走这里，软总线优先，失败退避重试
+    if (addedUrls.length) {
+      addedUrls.slice(0, TOC_WARM_PER_BATCH).forEach((u) => scheduleTocWarm(u));
+    }
     // 缺封面/简介的书：后台兜底补全（每本间隔 2 秒，避免打爆第三方）
     if (added || updated) {
       list.slice(0, 5).forEach((item, i) => {
@@ -4791,6 +4879,8 @@ function removeOldCover(oldUrl, newUrl) {
           };
           store.upsertBook(book);
           events.broadcast({ type: 'shelf', action: 'add', bookUrl: book.bookUrl, via: 'app' });
+          // 进度回传里顺手建的新书，同样预热目录
+          scheduleTocWarm(book.bookUrl);
         } else {
           missing.push(item.bookUrl);
           continue;
@@ -5638,15 +5728,9 @@ function removeOldCover(oldUrl, newUrl) {
     }
     // 新加的书：缺封面/简介时后台兜底补全
     if (saved) scheduleMetaEnrich(saved.bookUrl, 1500);
-    // 新加的书：后台立刻抓一次完整目录（分页也会跟），抓完广播给网页
+    // 新加的书：后台立刻抓一次完整目录（软总线优先 + 失败退避重试 + 落库 tocAt/磁盘缓存）
     if (saved && !(saved.chapters && saved.chapters.length)) {
-      setTimeout(() => {
-        handleRefreshToc(saved)
-          .then((chapters) => {
-            events.broadcast({ type: 'shelf', action: 'toc', bookUrl: saved.bookUrl, count: (chapters || []).length, via: 'server' });
-          })
-          .catch(() => {});
-      }, 100);
+      scheduleTocWarm(saved.bookUrl);
     }
     return json(res, 200, {
       ok: true,

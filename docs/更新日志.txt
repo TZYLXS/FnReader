@@ -6,6 +6,7 @@
   3. 抓取链路：curl 优先、cookie 复用、charset 解码、java.post/head/connect、书源 header 兼容
   4. TOC 多页抓取与电子书 tocAt
   5. 登录限流、SSE 断连中止、进度旁路写
+  6. 加入书架即预热目录：/api/m/books、/api/books、进度回传建新书三条入口自动解析目录（软总线优先，回落本机），失败 30s/90s/300s 退避重试，成功写 tocAt/totalChapterNum 与磁盘 toc 缓存并广播 SSE toc
 
 --------------------------------------------------
 4.0.20    2026-12-01
