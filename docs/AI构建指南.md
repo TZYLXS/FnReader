@@ -1,15 +1,45 @@
-# 给 AI 的构建指南（FnReader）
+# 给 AI 的构建指南（FnReader 4.0.x）
 
-> 2.1.0 相关行为变更（写新功能时注意）：
-> - 搜索默认跳过「正版接口源」（起点 / QQ阅读 / 掌阅 / 番茄 / 七猫 / 百度小说 / 17K），
->   需要时由 `official=1` 或显式 `sources=` 打开；`done` 事件带 `officialSkipped`。
-> - 书架去重按「章数最多优先」，其余来源进 `altOrigins`。
-> - 安装/升级后必须先 `POST /api/setup/confirm` 确认缓存目录，否则软总线接口返回 409。
+> 4.0.x 关键变更（写新功能时注意）：
+> - 统一 API 门禁：默认广域网模式，除 `/api/health`、`/api/login`、`/api/connect/pair` 外都要令牌/登录 cookie；
+>   上传 `/api/m/ebook/upload` 只认上传令牌；`GET /api/secrets` 取 `{apiToken,uploadToken}`
+> - 内置 Node v22.12 运行时，`cmd/main` 优先使用 `app/server/runtime/node`；Node 22 需 `--experimental-sqlite`
+> - SQLite 记录：`app/server/src/db.js` → 数据目录 `legado.db`（搜索历史、书源关系、书-源、本地 md、电子书→md、TOC、设备评分）
+> - 扫码接入：二维码只放一次性 `pairToken`，`POST /api/connect/pair` 换令牌（`pairing.js`）
+> - 代理 md 绑定：`/api/m/ebook/upload` 支持 `bookUrl/tocHash/taskId/complete`，服务端优先本地 md、缺章回源
+> - 删除墓碑：`tombstone.js` 阻止扫描/客户端同步把已删书加回；本地书同步也查墓碑，`force:true` 才恢复
+> - 电子书 `.nb` 由 `ebook/nb.js` 转 md；章节上限由配置 `ebookMaxChapters`（默认 0 不限）控制
 
 这份文档写给「想用 AI 继续开发本项目」的人：把仓库丢给模型，附上这个文件，就能少走弯路。
 描述的是**当前代码的真实结构**，不是设想。
 
 ---
+
+
+## 4.0.x 模块与构建要点
+
+```
+app/server/src/
+  server.js          路由/门禁/业务主入口（esbuild 打为 server.bundle.js）
+  db.js              node:sqlite 记录（legado.db）
+  pairing.js         扫码一次性 pairToken
+  tombstone.js       删除墓碑（URL + 宽松书名）
+  ebook/
+    nb.js            FNBK1 .nb → Markdown
+    local.js         本地解析 / md 分章 / 分片入库
+    tre.js           TRE 自动发现
+    bus.js           TRE 派发
+  markdown.js        Markdown 段落拼接
+app/web/
+  app.js             书架/搜索/阅读器/设置（Chrome 风格）
+  markdown.js        安全 Markdown 渲染
+  qrcode.min.js      二维码（本地）
+app/server/runtime/node/   内置 Node v22.12（部署时由构建脚本 stage）
+```
+
+构建：`bash tools/build-fpk.sh`（需先准备 `build-cache/node-linux` 或已有 runtime），产物约 57 MB；
+`cmd/main` 启动时自动选择内置 runtime 并加 `--experimental-sqlite`。
+调试：`bash tools/build-debug.sh`（0.1.x / 1123），`tools/deploy-debug.sh` 热更。
 
 ## 1. 这是什么
 
