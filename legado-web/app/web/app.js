@@ -4246,6 +4246,9 @@ window.addEventListener('pagehide', () => {
   if (state.reader) saveProgress();
 });
 document.addEventListener('keydown', (e) => {
+  // P2-5：阅读页键盘由 ReaderGestures 统一处理；这里只保留脚本缺失时的兜底，
+  // 否则两个监听会同时翻页，一次按键跳两章。
+  if (window.ReaderGestures) return;
   if (!state.reader || location.hash.indexOf('/read') < 0) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (e.key === 'ArrowLeft') gotoChapter(state.reader.index - 1);
