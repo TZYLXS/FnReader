@@ -13,14 +13,36 @@ const store = require('./store');
 
 const SCHEMA = 'fnreader.ebook.v1';
 
+/** 读取配置里的正整数上限；0 或非法 = 不限制 */
+function cfgLimit(key, dflt) {
+  try {
+    const root = require('../store');
+    const v = Number(root.config && root.config[key]);
+    if (!Number.isFinite(v) || v < 0) return dflt;
+    return v;
+  } catch {
+    return dflt;
+  }
+}
+
+function maxChapters() {
+  const n = cfgLimit('ebookMaxChapters', 0);
+  return n > 0 ? Math.floor(n) : 0;
+}
+
+function maxPartChapters() {
+  const n = cfgLimit('ebookPartMaxChapters', 200);
+  return n > 0 ? Math.floor(n) : 0;
+}
+
 function fail(code, message) {
   const err = new Error(message || code);
   err.code = code;
   return err;
 }
 
-function parseByFormat(buf, format, name, file) {
-  if (format === 'epub') return parseEpub(buf, { name });
+function parseByFormat(buf, format, name, file, opts = {}) {
+  if (format === 'epub') return parseEpub(buf, { name, maxChapters: opts.maxChapters || 0 });
   if (format === 'mobi') return parseMobi(buf, { name });
   if (format === 'pdf') return parsePdf(buf, { name, file });
   if (format === 'txt') {
@@ -60,9 +82,10 @@ function parseLocal(dataDir, entry) {
   const file = entry.file;
   if (!fs.existsSync(file)) throw fail('missing', '原文件不存在');
   const buf = fs.readFileSync(file);
-  const parsed = parseByFormat(buf, entry.format, entry.name, entry.file);
+  const cap = maxChapters();
+  const parsed = parseByFormat(buf, entry.format, entry.name, entry.file, { maxChapters: cap });
   if (!parsed.chapters || !parsed.chapters.length) throw fail('corrupt', '解析不出任何章节');
-  if (parsed.chapters.length > 3000) throw fail('too-large', `章节数超过 3000：${parsed.chapters.length}`);
+  if (cap > 0 && parsed.chapters.length > cap) throw fail('too-large', `章节数超过 ${cap}：${parsed.chapters.length}`);
 
   const toc = buildToc(parsed.chapters);
   const stats = {
@@ -246,7 +269,8 @@ function acceptPart(dataDir, entry, seq, total, payload) {
 
   if (seq === 0) {
     if (!Array.isArray(payload.toc) || !payload.toc.length) throw fail('toc', 'part0 缺少 toc');
-    if (payload.toc.length > 3000) throw fail('too-large', '目录超过 3000 条');
+    const capToc = maxChapters();
+    if (capToc > 0 && payload.toc.length > capToc) throw fail('too-large', `目录超过 ${capToc} 条`);
     // part0 只能传一次：已有登记/章节时拒绝重传，避免新旧目录串章
     if (store.readBook(dataDir, entry.sha1) && store.receivedParts(dataDir, entry.sha1).length > 0) {
       throw fail('toc-locked', 'part0 已存在，重传会导致章节串位；需要重建请先调 /api/ebook/reparse');
@@ -291,7 +315,8 @@ function acceptPart(dataDir, entry, seq, total, payload) {
   }
 
   if (!Array.isArray(payload.chapters) || !payload.chapters.length) throw fail('chapters', '分片里没有章节');
-  if (payload.chapters.length > 200) throw fail('too-large', '单片章节超过 200');
+  const capPart = maxPartChapters();
+  if (capPart > 0 && payload.chapters.length > capPart) throw fail('too-large', `单片章节超过 ${capPart}`);
 
   const book = store.readBook(dataDir, entry.sha1);
   if (!book || !book.toc) throw fail('no-toc', '还没收到 part0');

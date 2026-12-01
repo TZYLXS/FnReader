@@ -2985,11 +2985,34 @@ function ebookShelfBook(entry, item) {
     contentSource: 'local',
     localEbook: { sha1: sha, format: entry.format, name: entry.name, status: entry.status },
     sourceFileName: String(item.fileName || ''),
+    addedBy: String(item.addedBy || item.deviceId || '') || undefined,
     addedAt: Date.now(),
   };
 }
 
 /** 未扫到对应电子书时先挂起，等 ebook 扫描完成后由 linkLocalEbooksToShelf 升级 */
+/** 本地书删除墓碑候选：local://、pending 生成的 url、绑定后的 ebook://、同名墓碑 */
+function localBookTombstoned(item) {
+  const wanted = String(item.fileName || item.name || '');
+  const urls = [];
+  const raw = String(item.bookUrl || '');
+  if (/^local:\/\//i.test(raw)) urls.push(raw);
+  try { urls.push(pendingLocalBook(item).bookUrl); } catch { /* ignore */ }
+  const entry = localEbookByName(wanted);
+  if (entry) urls.push('ebook://' + entry.sha1);
+  if (urls.some((u) => tombstone.tombstoneOf(u))) return urls;
+  if (tombstone.matchesName(wanted)) return urls;
+  return null;
+}
+
+function clearLocalBookTombstone(item) {
+  const wanted = String(item.fileName || item.name || '');
+  for (const u of localBookTombstoned(item) || []) {
+    try { tombstone.remove(u); } catch { /* ignore */ }
+  }
+  try { tombstone.removeByName(wanted); } catch { /* ignore */ }
+}
+
 function pendingLocalBook(item) {
   const name = String(item.name || item.fileName || '').replace(/\.[^.]+$/, '') || '本地书';
   const key = 'local://' + (normBookName(name) || encodeURIComponent(name));
@@ -3008,6 +3031,7 @@ function pendingLocalBook(item) {
     ...progress,
     localPending: true,
     sourceFileName: String(item.fileName || ''),
+    addedBy: String(item.addedBy || item.deviceId || '') || undefined,
     addedAt: Date.now(),
   };
 }
@@ -3024,7 +3048,7 @@ function upsertLocalBookFromPhone(item) {
     const existing = store.findBook(ebookUrl);
     if (existing) {
       const progress = localProgressOf(item);
-      store.upsertBook({ ...existing, ...progress, localEbook: { sha1: entry.sha1, format: entry.format, name: entry.name, status: entry.status }, ebookFormat: entry.format, contentSource: 'local' });
+      store.upsertBook({ ...existing, ...progress, addedBy: existing.addedBy || String(item.addedBy || '') || undefined, localEbook: { sha1: entry.sha1, format: entry.format, name: entry.name, status: entry.status }, ebookFormat: entry.format, contentSource: 'local' });
       return { status: 'bound', book: store.findBook(ebookUrl) };
     }
     const book = ebookShelfBook(entry, item);
@@ -3035,7 +3059,7 @@ function upsertLocalBookFromPhone(item) {
   const existing = store.findBook(pending.bookUrl);
   if (existing) {
     const progress = localProgressOf(item);
-    store.upsertBook({ ...existing, ...progress, sourceFileName: pending.sourceFileName, name: pending.name || existing.name });
+    store.upsertBook({ ...existing, ...progress, addedBy: existing.addedBy || String(item.addedBy || '') || undefined, sourceFileName: pending.sourceFileName, name: pending.name || existing.name });
     return { status: 'pending', book: store.findBook(pending.bookUrl) };
   }
   store.upsertBook(pending);
@@ -4314,10 +4338,19 @@ function saveCover(target, buf, mime) {
     let pending = 0;
     ensureTombstone();
     let skippedDeleted = 0;
+    const deviceId = String(req.headers['x-device-id'] || req.headers['x-device'] || '').trim() || 'unknown';
     for (const item of list) {
       const bookUrl = String((item && item.bookUrl) || '').trim();
       const isLocal = !!(item && (item.localFile === true || (!/^https?:/i.test(bookUrl) && (item.fileName || bookUrl))));
+      if (item && !item.addedBy) item.addedBy = deviceId;
       if (isLocal) {
+        // 本地书：客户端同步也必须尊重删除墓碑，否则删掉会被整批推回
+        const dead = localBookTombstoned(item);
+        if (dead && item.force !== true) {
+          skippedDeleted++;
+          continue;
+        }
+        if (item.force === true) clearLocalBookTombstone(item);
         // 本地书：服务端按文件名扫描 ebook 索引并绑定；扫不到的挂起等下一轮扫描
         const r = upsertLocalBookFromPhone(item);
         if (r.status === 'bound') bound++;
@@ -4403,10 +4436,19 @@ function saveCover(target, buf, mime) {
     let updated = 0;
     let bound = 0;
     let pending = 0;
+    let skippedDeleted = 0;
     const missing = [];
+    const deviceId = String(req.headers['x-device-id'] || req.headers['x-device'] || '').trim() || 'unknown';
     for (const item of list) {
       const rawUrl = String(item && item.bookUrl || '').trim();
+      if (item && !item.addedBy) item.addedBy = deviceId;
       if (item && (item.localFile === true || (!/^https?:/i.test(rawUrl) && (item.fileName || rawUrl)))) {
+        const dead = localBookTombstoned(item);
+        if (dead && item.force !== true) {
+          skippedDeleted++;
+          continue;
+        }
+        if (item.force === true) clearLocalBookTombstone(item);
         const r = upsertLocalBookFromPhone(item);
         if (r.status === 'bound') bound++;
         else pending++;
@@ -4457,7 +4499,7 @@ function saveCover(target, buf, mime) {
       events.broadcast({ type: 'progress', bookUrl: book.bookUrl, index: book.durChapterIndex, title: book.durChapterTitle, via: 'app' });
       updated++;
     }
-    return json(res, 200, { ok: true, updated, bound, pending, total: list.length, missing });
+    return json(res, 200, { ok: true, updated, bound, pending, skippedDeleted, total: list.length, missing });
   }
 
   if (p === '/api/m/cover' && method === 'GET') {

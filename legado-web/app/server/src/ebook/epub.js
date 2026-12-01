@@ -155,9 +155,10 @@ function parseEpub(buf, opts = {}) {
     description: decodeXmlText((opf.match(/<dc:description[^>]*>([\s\S]*?)<\/dc:description>/i) || [])[1] || ''),
   };
 
+  const maxChapters = Number(opts.maxChapters) || 0;
   const chapters = [];
   for (const item of spine) {
-    if (chapters.length >= 3000) break;
+    if (maxChapters > 0 && chapters.length >= maxChapters) break;
     if (!/html|xml/.test(item.type) && !/\.(xhtml|html|htm)$/i.test(item.href)) continue;
     const path = resolvePath(baseDir, item.href);
     const file = zip.read(path);

@@ -37,6 +37,8 @@ const DEFAULT_CONFIG = {
   ebookScanSec: 60,
   ebookScanDepth: 3,
   ebookMaxMB: 512,
+  ebookMaxChapters: 0, // 0 = 不限章节数
+  ebookPartMaxChapters: 200,
   ebookFallbackEnabled: true,
   ebookFallbackAfterMin: 10,
   ebookOfflineGraceSec: 120,

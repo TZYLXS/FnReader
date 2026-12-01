@@ -1342,3 +1342,12 @@ POST /api/connect/pair
 | `complete` | `1` 整本 / `0` 部分（连续前缀） |
 
 响应新增 `bind`：`{bound:true,...}` 或 `{bound:false,reason:'toc-mismatch',currentTocHash,incomingTocHash}`。绑定后 `/api/content` 返回 `via:'local-md'`。
+
+### 20 本地书删除墓碑与设备归属（4.0.16+）
+
+- `POST /api/m/books` 的 `localFile=true` / `local://` 条目现在同样受删除墓碑约束：
+  - 删除后客户端再同步，返回 `skippedDeleted+1`，不会重建
+  - 需要恢复必须显式 `force: true`，服务端同时清除墓碑
+- 墓碑匹配：`local://` URL、按文件名生成的 pending URL、绑定后的 `ebook://sha1`、宽松书名（忽略“本地”前缀/书名号/标点/扩展名）
+- `addedBy`：两条上报路径都会记录 `x-device-id` 请求头（没有则 `unknown`），书架接口原样返回
+- `POST /api/m/progress/batch` 新建本地书时同样记录 `addedBy`，响应新增 `skippedDeleted`
