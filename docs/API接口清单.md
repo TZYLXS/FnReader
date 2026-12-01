@@ -1,0 +1,189 @@
+# FnReader 接口清单（按类别）
+
+> 适用版本：FnReader 4.0.16+
+> 默认「广域网模式」下，除 `⚪公共` 外所有 `/api/*` 都需要 `X-Api-Token`、`?token=` 或登录 cookie；
+> 「局域网模式」仅私网 IP 可免登录。图例：✅ 访问令牌/登录 · ⚪ 公开 · ⬆ 上传令牌 · 🔑 登录专用。
+
+## 1. 认证与接入
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/health` | ⚪ | 版本、运行时、解析池状态 |
+| POST | `/api/login` | ⚪ | 访问令牌换 HttpOnly cookie（浏览器） |
+| POST | `/api/logout` | 🔑 | 退出登录，清除 cookie |
+| GET | `/api/secrets` | ✅ | 返回 `{apiToken, uploadToken}` |
+| GET | `/api/connect/qr` | ✅ | 扫码 payload（一次性 pairToken） |
+| POST | `/api/connect/pair` | ⚪ | pairToken 换 apiToken |
+| GET | `/api/m/info` | ⚪ | App 接入信息探测 |
+
+## 2. 系统与设置
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET/POST | `/api/config` | ✅ | 读取/保存设置（令牌/账号字段不可写，uploadToken 不下发） |
+| GET | `/api/setup` | ✅ | 初始化状态 |
+| POST | `/api/setup/confirm` | ✅ | 确认缓存目录（目录白名单校验） |
+| GET | `/api/engine` | ✅ | 解析引擎状态 |
+| GET | `/api/events` | ✅ | SSE 事件流（书架/进度/扫描） |
+| GET | `/api/daily` | ✅ | 每日推荐 |
+| GET | `/api/accounts` | ✅ | 账号接入状态（只返回是否已设置） |
+| GET | `/api/replace-rules` | ✅ | 正文替换规则 |
+| GET | `/api/docs` | ✅ | 随包文档 |
+| GET | `/api/logs/export` | ✅ | 导出诊断日志（JSON） |
+
+## 3. 书源
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/sources` | ✅ | 书源列表 |
+| POST | `/api/sources` | ✅ | 导入书源（JSON 数组/单条/`url`；URL 做私网拦截） |
+| DELETE | `/api/sources?url=` | ✅ | 删除单条书源 |
+| POST | `/api/sources/batch-delete` | ✅ | 批量删除 |
+| POST | `/api/sources/check` | ✅ | 批量体检 |
+| POST | `/api/sources/check/disable-unavailable` | ✅ | 禁用不可用源 |
+| POST | `/api/sources/check/remove-unavailable` | ✅ | 删除不可用源 |
+| POST | `/api/sources/wipe` | ✅ | 清空/重置书源 |
+| POST | `/api/m/sources` | ✅ | App 上报书源 |
+| GET | `/api/m/sources.json` | ✅ | App 拉取书源 JSON |
+| GET | `/api/m/sources/sync` | ✅ | 增量同步（`since`/`nextSince`/`truncated`） |
+| GET | `/api/m/sync` | ✅ | 全量同步入口 |
+
+## 4. 书架与书籍
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/books` | ✅ | 书架列表（含 `addedBy`、`localMd`） |
+| POST | `/api/books` | ✅ | 加书/更新（同 URL 去重） |
+| DELETE | `/api/books?url=` | ✅ | 删书（写删除墓碑） |
+| POST | `/api/books/switch` | ✅ | 换源 |
+| POST | `/api/books/enrich` | ✅ | 补全简介/封面 |
+| POST | `/api/books/cover` | ✅ | 设置封面 |
+| POST | `/api/books/content-source` | ✅ | 本地副本/网文源切换 |
+| GET | `/api/books/cache` | ✅ | 每本书缓存章节数/.nb 数 |
+| GET | `/api/m/shelf` | ✅ | App 书架 |
+| GET | `/api/m/books` | ✅ | App 拉书架（同 `/api/m/shelf`） |
+| POST | `/api/m/books` | ✅ | App 上报书架（含本地书 `localFile/fileName`） |
+| GET | `/api/m/library` | ✅ | App 书库 |
+| POST | `/api/m/progress` `/api/m/progress/batch` | ✅ | 进度上报（本地书含 `skippedDeleted`） |
+| POST | `/api/progress` | ✅ | Web 端进度保存 |
+
+## 5. 搜索、目录、正文
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/search` | ✅ | SSE 流式搜索（`/api/search?key=`） |
+| GET | `/api/switch-source` | ✅ | 按书名换源搜索 |
+| GET | `/api/toc` | ✅ | 目录（`url`） |
+| GET | `/api/content` | ✅ | 正文（`url`/`index`；本地 md 返回 `via:local-md`） |
+| GET | `/api/detail` | ✅ | 书籍详情 |
+| GET | `/api/intro` | ✅ | 简介补全 |
+| GET | `/api/searchcache` | ✅ | 搜索缓存 |
+| GET | `/api/m/search` | ✅ | App 搜索（同名优先排序） |
+| GET | `/api/m/toc` | ✅ | App 目录 |
+| GET | `/api/m/content` | ✅ | App 正文 |
+| GET | `/api/m/legado/search` | ✅ | Legado 兼容搜索 |
+| GET | `/api/m/legado/book` | ✅ | Legado 兼容详情（不在书架时自动入架） |
+| GET | `/api/m/legado/toc` | ✅ | Legado 兼容目录 |
+| GET | `/api/m/booksource` | ✅ | 书源列表（App） |
+
+## 6. 电子书
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/ebook/list` | ✅ | 电子书索引 |
+| POST | `/api/ebook/scan` | ✅ | 手动扫描 |
+| POST | `/api/ebook/reparse` | ✅ | 重新解析 |
+| GET | `/api/ebook/export` | ✅ | 导出电子书文本（`sha1`） |
+| DELETE/POST | `/api/ebook/delete` | ✅ | 删除条目（`file=1` 删源文件） |
+| GET | `/api/ebook/pages` | ✅ | PDF 原页渲染进度 |
+| GET | `/api/ebook/page/<sha>/<n>` | ✅ | PDF 单页图片 |
+| GET | `/api/ebook/settings` | ✅ | 电子书目录/扫描设置 |
+| GET | `/api/ebook/upload` | ✅ | 上传配置（formats 含 md/nb） |
+| POST | `/api/ebook/upload/reset-token` | ✅ | 轮换上传令牌 |
+| POST | `/api/m/ebook/upload` | ⬆ | 客户端传书（md/nb/pdf/epub…） |
+| POST | `/api/m/ebook/part` | ⬆/✅ | 分片入库（也接受 TRE 自定义令牌） |
+| GET | `/api/m/ebook/parts` | ✅ | 已收分片 |
+| POST | `/api/m/ebook/chapter` | ✅ | 缺章补拉任务 |
+| POST | `/api/m/ebook/delete` | ✅ | App 删除电子书 |
+| GET | `/api/m/ebook/file/<sha1>` | ⬆ | 下载原始文件 |
+| GET | `/api/offline` | ✅ | 离线缓存 |
+
+## 7. 客户端缓存与同步
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/m/cache` | ✅ | 上报章节缓存（.nb 合并） |
+| POST | `/api/m/cover` | ✅ | 上报封面 |
+| POST | `/api/cache/dedupe` | ✅ | 缓存去重 |
+| GET | `/api/books/cache` | ✅ | 书架缓存统计 |
+
+## 8. 软总线、远程任务与 TRE
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/bus` | ✅ | 设备/队列/用量（含 `score`） |
+| GET/POST | `/api/m/bus` | ✅ | 手机别名（同 `/api/bus`） |
+| GET | `/api/bus/debug` | ✅ | 调试信息 |
+| POST/DELETE | `/api/bus/device?id=` | ✅ | 移除设备 |
+| POST | `/api/bus/toggle` | ✅ | 启停设备参与调度 |
+| POST | `/api/remote/job` | ✅ | 服务端派任务给手机 |
+| GET | `/api/remote/stats` | ✅ | 远程任务统计 |
+| GET | `/api/m/remote/pending` | ✅ | 手机领任务 |
+| POST | `/api/m/remote/result` | ✅ | 手机回传结果 |
+| GET | `/api/tre/discover` | ✅ | TRE 自动发现 |
+| GET | `/api/tre/health` | ✅ | TRE 健康/回落 |
+
+## 9. 下载、封面、图片、导出
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/download` | ✅ | 创建下载任务 |
+| GET | `/api/download/status` | ✅ | 下载状态 |
+| POST | `/api/download/cancel` | ✅ | 取消下载 |
+| GET | `/api/download/file` | ✅ | 取下载文件 |
+| GET | `/api/download/dirs` | ✅ | 可选目录 |
+| GET | `/api/downloads` | ✅ | 下载列表 |
+| GET | `/api/image?url=` | ✅ | 图片代理（私网拦截） |
+| GET | `/api/covers/<file>` | ⚪ | 封面静态 |
+| POST | `/api/covers/refresh` | ✅ | 批量刷新封面 |
+| POST | `/api/covers/refetch` | ✅ | 重新抓取封面 |
+| POST | `/api/export/books-txt` | ✅ | 导出书架 TXT |
+| GET | `/api/export/books-txt/status` | ✅ | 导出进度 |
+| GET | `/api/feeds` | ✅ | RSS/订阅 |
+| POST | `/api/feeds/to-book` | ✅ | 订阅转书 |
+
+## 10. SQLite 记录
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/db/stats` | ✅ | 各表记录数 |
+| GET | `/api/db/query?table=` | ✅ | 查询指定表（`limit`/`offset`） |
+
+## 11. 更新
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/update/check` | ✅ | 检查更新 |
+| POST | `/api/update/download` | ✅ | 下载更新包 |
+| POST | `/api/update/install` | ✅ | 安装（路径限 updates/、必须 .fpk） |
+
+## 12. WebDAV
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| 全部 | `/dav`、`/dav/*` | Basic（apiToken） | 书架/文件 WebDAV 挂载 |
+
+## 13. 鉴权与错误约定
+
+| 状态 | 含义 |
+| --- | --- |
+| 401 | 缺少令牌/登录，`needLogin:true`；App 检查 `X-Api-Token` |
+| 403 | 跨站写请求被拒绝 / 令牌无权 |
+| 404 | 资源不存在（书/电子书/任务） |
+| 409 | 冲突：如 md 绑定 `toc-mismatch`、任务重复领取 |
+| 413 | 上传超过限制 |
+| 400 | 参数错误（如 `tocHash-required`、`format`） |
+
+- 上传接口用 `X-Upload-Token`，不是 `X-Api-Token`
+- TRE 分片 `/api/m/ebook/part` 额外接受 TRE 自定义令牌
+- 所有接口默认 JSON；`/api/search`、`/api/events` 是 SSE
