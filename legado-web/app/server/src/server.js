@@ -281,14 +281,21 @@ function paragraphsToMarkdown(paragraphs) {
     })
     .filter(Boolean);
   const tight = (t) => /^\s*(```|>|([-*+]|\d+\.)\s)/.test(String(t || ''));
-  let out = '';
+  // 4.0.18：旧实现每段都 out.split('\n').pop() 扫一遍已拼接的全串，
+  // 段数上万时是 O(n²)（单章 6.9 万段的整本 txt 能把主线程烧几分钟直到被 kill -9）。
+  // 改成只记住上一段的最后一行，线性拼接。
+  const parts = [];
+  let lastLine = '';
   for (const it of items) {
-    if (!out) { out = it; continue; }
-    const last = out.split('\n').pop();
-    out += tight(last) || tight(it) ? '\n' : '\n\n';
-    out += it;
+    if (!parts.length) {
+      parts.push(it);
+    } else {
+      parts.push(tight(lastLine) || tight(it) ? '\n' : '\n\n', it);
+    }
+    const nl = it.lastIndexOf('\n');
+    lastLine = nl >= 0 ? it.slice(nl + 1) : it;
   }
-  return out;
+  return parts.join('');
 }
 
 function contentLooksJunk(paragraphs) {
@@ -2444,6 +2451,69 @@ async function handleRefreshToc(book) {
   return promise;
 }
 
+// ---------- 目录解析保护（4.0.18） ----------
+// 背景：目录为空的书（多半是手机同步过来、还没解析过的），打开正文时服务端会现场抓目录。
+// 4.0.17 及以前这段在主线程同步跑，遇到会自旋的书源规则就把事件循环彻底占死：
+// /api/health 超时、SIGTERM 处理不到、最后被应用中心 kill -9，前端表现为一直转圈然后黑屏。
+// 现在：解析全部下放 parse worker（见 parsepool.js），这里再加一层整体超时 + 失败冷却，
+// 保证「一本坏书」最多拖慢自己，不会拖垮整个服务。
+const TOC_TIMEOUT_MS = Number(process.env.LEGADO_TOC_TIMEOUT_MS || 45000);
+const TOC_COOLDOWN_MS = Number(process.env.LEGADO_TOC_COOLDOWN_MS || 600000);
+const tocFailures = new Map();
+
+function tocFailInfo(bookUrl) {
+  const key = String(bookUrl || '');
+  if (!key) return null;
+  const f = tocFailures.get(key);
+  if (!f) return null;
+  if (Date.now() - f.at >= TOC_COOLDOWN_MS) {
+    tocFailures.delete(key);
+    return null;
+  }
+  return f;
+}
+
+function tocRetryAfter(bookUrl) {
+  const f = tocFailInfo(bookUrl);
+  if (!f) return 0;
+  return Math.max(1, Math.ceil((TOC_COOLDOWN_MS - (Date.now() - f.at)) / 1000));
+}
+
+/** 保证目录已就绪：不阻塞事件循环，超时即失败，失败的书进入冷却期 */
+async function ensureToc(book) {
+  const url = String((book && book.bookUrl) || '');
+  if (book && Array.isArray(book.chapters) && book.chapters.length) return book.chapters;
+  const fail = tocFailInfo(url);
+  if (fail) {
+    const e = new Error(
+      `目录上次解析失败（${fail.msg}），${Math.ceil(tocRetryAfter(url) / 60)} 分钟内不再自动重试`
+    );
+    e.code = 'TOC_COOLDOWN';
+    throw e;
+  }
+  let timer = null;
+  try {
+    const chapters = await Promise.race([
+      handleRefreshToc(book),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const e = new Error(`目录解析超过 ${Math.round(TOC_TIMEOUT_MS / 1000)} 秒没返回，已放弃本次解析`);
+          e.code = 'TOC_TIMEOUT';
+          reject(e);
+        }, TOC_TIMEOUT_MS);
+        if (timer.unref) timer.unref();
+      }),
+    ]);
+    if (url) tocFailures.delete(url);
+    return chapters;
+  } catch (e) {
+    if (url) tocFailures.set(url, { at: Date.now(), msg: String((e && e.message) || e) });
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 // ---------- 「阅读」APK 接入：把飞牛书库包装成 Legado 书源 ----------
 // 思路：APK 侧不改代码，由服务端生成一份 Legado 书源（bookSource），
 // 书源把 搜索/详情/目录/正文 四个动作映射到 /api/m/legado/*，正文复用 /api/m/content。
@@ -3518,9 +3588,14 @@ async function route(req, res, url) {
     if (!book) return json(res, 404, { error: '书籍不在书架中，请先通过 /api/m/shelf 获取' });
     if (!book.chapters || !book.chapters.length) {
       try {
-        await handleRefreshToc(book);
+        await ensureToc(book);
       } catch (e) {
-        return json(res, 502, { error: String(e.message || e) });
+        const busy = e && (e.code === 'TOC_COOLDOWN' || e.code === 'TOC_TIMEOUT');
+        return json(res, busy ? 409 : 502, {
+          error: String(e.message || e),
+          needToc: true,
+          retryAfter: tocRetryAfter(book.bookUrl),
+        });
       }
     }
     return json(res, 200, {
@@ -3536,9 +3611,14 @@ async function route(req, res, url) {
     const index = Number(searchParams.get('index') || 0);
     if (!book.chapters || !book.chapters.length) {
       try {
-        await handleRefreshToc(book);
+        await ensureToc(book);
       } catch (e) {
-        return json(res, 502, { error: String(e.message || e) });
+        const busy = e && (e.code === 'TOC_COOLDOWN' || e.code === 'TOC_TIMEOUT');
+        return json(res, busy ? 409 : 502, {
+          error: String(e.message || e),
+          needToc: true,
+          retryAfter: tocRetryAfter(book.bookUrl),
+        });
       }
     }
     if (!book.chapters[index]) return json(res, 404, { error: '章节不存在' });
@@ -4625,9 +4705,14 @@ function removeOldCover(oldUrl, newUrl) {
     if (!book) return json(res, 404, { error: '书籍不在书架中，请从阅读里重新搜索打开' });
     if (!book.chapters || !book.chapters.length) {
       try {
-        await handleRefreshToc(book);
+        await ensureToc(book);
       } catch (e) {
-        return json(res, 502, { error: String(e.message || e) });
+        const busy = e && (e.code === 'TOC_COOLDOWN' || e.code === 'TOC_TIMEOUT');
+        return json(res, busy ? 409 : 502, {
+          error: String(e.message || e),
+          needToc: true,
+          retryAfter: tocRetryAfter(book.bookUrl),
+        });
       }
     }
     return json(res, 200, {
@@ -5418,11 +5503,17 @@ function removeOldCover(oldUrl, newUrl) {
     const force = searchParams.get('refresh') === '1';
     if (!force && book.chapters && book.chapters.length) return json(res, 200, { chapters: book.chapters });
     try {
-      const chapters = await handleRefreshToc(book);
+      const chapters = await ensureToc(book);
       try { db.recordToc(bookUrl, book.origin || '', chapters); } catch { /* ignore */ }
       return json(res, 200, { chapters, via: book.tocVia || 'local' });
     } catch (e) {
-      return json(res, 502, { error: String(e.message || e) });
+      const busy = e && (e.code === 'TOC_COOLDOWN' || e.code === 'TOC_TIMEOUT');
+      return json(res, busy ? 409 : 502, {
+        error: String(e.message || e),
+        needToc: true,
+        bookUrl,
+        retryAfter: tocRetryAfter(bookUrl),
+      });
     }
   }
 
@@ -5526,7 +5617,19 @@ function removeOldCover(oldUrl, newUrl) {
         return json(res, 502, { error: '抓取原文失败：' + (e.message || e) });
       }
     }
-    if (!book.chapters || !book.chapters.length) await handleRefreshToc(book);
+    // 目录为空的书：先保证目录可读，但绝不在这里同步抓取（4.0.18 起解析全走 worker + 超时）
+    if (!book.chapters || !book.chapters.length) {
+      try {
+        await ensureToc(book);
+      } catch (e) {
+        return json(res, 409, {
+          error: '这本书的目录还没解析好：' + String((e && e.message) || e),
+          needToc: true,
+          bookUrl: book.bookUrl,
+          retryAfter: tocRetryAfter(book.bookUrl),
+        });
+      }
+    }
     if (!book.chapters[index]) return json(res, 404, { error: '章节不存在' });
     let result;
     try {
@@ -5571,9 +5674,9 @@ function removeOldCover(oldUrl, newUrl) {
     if (!book) return json(res, 404, { error: '书籍不存在' });
     if (!book.chapters || !book.chapters.length) {
       try {
-        await handleRefreshToc(book);
+        await ensureToc(book);
       } catch (e) {
-        return json(res, 502, { error: String(e.message || e) });
+        return json(res, 502, { error: String(e.message || e), needToc: true, retryAfter: tocRetryAfter(body.url) });
       }
     }
     const job = startDownload(book);
