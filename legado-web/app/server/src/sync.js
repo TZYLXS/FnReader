@@ -4,6 +4,13 @@ function buildSyncPayload(store, opts = {}) {
   const now = Date.now();
   const since = Number(opts.since) || 0;
   const full = opts.full === true || opts.full === '1';
+  const base = String(opts.base || '').replace(/\/+$/, '');
+  const absCover = (u) => {
+    const v = String(u || '');
+    if (!v) return '';
+    if (v.startsWith('/api/covers/')) return base + v;
+    return v;
+  };
 
   const books = Array.isArray(store.books) ? store.books : [];
   const shelf = books
@@ -12,7 +19,7 @@ function buildSyncPayload(store, opts = {}) {
       bookUrl: b.bookUrl,
       name: b.name,
       author: b.author || '',
-      coverUrl: b.coverUrl || '',
+      coverUrl: absCover(b.coverUrl),
       intro: String(b.intro || '').slice(0, 600),
       kind: b.kind || '',
       origin: b.origin || '',

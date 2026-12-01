@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.19
+version=4.0.20
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=修超长单章打开后浏览器卡死：/api/content 支持 p0/pn 分段下发，网页端先画 800 段、滚到底部自动续拉，单次响应从 43MB 降到 0.6MB；分段只在网页端启用，App 与第三方不带 p0/pn 仍一次返回全章，接口保持兼容；分段响应附带 paraTotal/hasMore/nextPara，页面底部显示「已显示 X / Y 段」进度
+changelog=封面接口加固：coverVer 安全整数归一；JSON 8MB 上限（413）；按魔数只收 png/jpeg/webp/gif；书不在书架不落盘；只删本书旧封面；封面响应 nosniff；/api/m/sync 的 coverUrl 绝对化（基于 4.0.19）

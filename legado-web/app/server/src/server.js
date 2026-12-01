@@ -1188,8 +1188,23 @@ function sniffImageType(buf) {
   if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
   if (buf.length > 4 && buf[0] === 0x47 && buf[1] === 0x49) return 'image/gif';
   if (buf.length > 12 && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-  if (buf.length > 4 && buf.toString('ascii', 0, 4) === '<svg') return 'image/svg+xml';
   return 'image/jpeg';
+}
+
+/** 上传封面只允许四种位图；按魔数判断，拒绝 svg/html/文本 */
+function detectImageMime(buf) {
+  if (!buf || !buf.length) return '';
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+  if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length > 6 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+  if (buf.length > 12 && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return '';
+}
+
+/** coverVer：只接受 0..2^53-1 的安全整数，其余归 0 */
+function normalizeCoverVer(v) {
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
 /** 封面代理：带 Referer 抓取并落盘，规避站点防盗链 */
@@ -1201,7 +1216,7 @@ async function serveImage(res, url, referer) {
     const file = path.join(COVER_DIR, name);
     try {
       const buf = fs.readFileSync(file);
-      res.writeHead(200, { 'Content-Type': sniffImageType(buf), 'Cache-Control': 'public, max-age=604800' });
+      res.writeHead(200, { 'Content-Type': sniffImageType(buf), 'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff' });
       return res.end(buf);
     } catch {
       return json(res, 404, { error: '封面文件不存在' });
@@ -1213,7 +1228,7 @@ async function serveImage(res, url, referer) {
   if (fs.existsSync(file)) {
     try {
       const buf = fs.readFileSync(file);
-      res.writeHead(200, { 'Content-Type': sniffImageType(buf), 'Cache-Control': 'public, max-age=604800' });
+      res.writeHead(200, { 'Content-Type': sniffImageType(buf), 'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff' });
       return res.end(buf);
     } catch {
       /* 重新抓取 */
@@ -4266,7 +4281,10 @@ async function route(req, res, url) {
       try {
         const buf = Buffer.from(String(body.coverData).replace(/^data:[^;]+;base64,/, ''), 'base64');
         if (buf.length) {
-          coverUrl = saveCover(book.bookUrl, buf, body.coverMime || 'image/jpeg', Number(body.coverVer) || 0);
+          {
+            const realM = detectImageMime(buf);
+            if (realM) coverUrl = saveCover(book.bookUrl, buf, realM, normalizeCoverVer(body.coverVer));
+          }
           const ext = /png/i.test(body.coverMime || '') ? 'png' : /webp/i.test(body.coverMime || '') ? 'webp' : 'jpg';
           fs.writeFileSync(path.join(dir, `cover.${ext}`), buf);
         }
@@ -4414,10 +4432,10 @@ function removeOldCover(oldUrl, newUrl) {
       if (!body || !body.data) return json(res, 400, { error: '缺少 data' });
       target = body.bookUrl || target;
       mime = body.mime || 'image/jpeg';
-      coverVer = Number(body.coverVer) || 0;
+      coverVer = normalizeCoverVer(body.coverVer);
       buf = Buffer.from(String(body.data).replace(/^data:[^;]+;base64,/, ''), 'base64');
     } else {
-      coverVer = Number(searchParams.get('v') || searchParams.get('coverVer')) || 0;
+      coverVer = normalizeCoverVer(searchParams.get('v') || searchParams.get('coverVer'));
       buf = await new Promise((resolve, reject) => {
         const chunks = [];
         let size = 0;
@@ -4437,18 +4455,24 @@ function removeOldCover(oldUrl, newUrl) {
     }
 
     if (!buf || !buf.length) return json(res, 400, { error: '封面为空' });
-    const coverUrl = saveCover(target, buf, mime, coverVer);
+    if (buf.length > 8 * 1024 * 1024) return json(res, 413, { error: '封面超过 8MB', code: 'too-large' });
+    const realMime = detectImageMime(buf);
+    if (!realMime) return json(res, 400, { error: '只支持 png / jpeg / webp / gif', code: 'cover-mime' });
     const book = target ? store.findBook(target) : null;
-    if (book) {
-      const oldCover = book.coverUrl;
-      book.coverUrl = coverUrl;
-      book.coverSource = 'client';
-      book.coverAt = Date.now();
-      store.upsertBook(book);
-      removeOldCover(oldCover, coverUrl);
-      events.broadcast({ type: 'cover', bookUrl: book.bookUrl, coverUrl, coverVer, via: 'app' });
-    }
-    return json(res, 200, { ok: true, coverUrl, size: buf.length, book: !!book, coverVer });
+    if (!book) return json(res, 400, { error: '书籍不在书架', code: 'book-not-found' });
+    const coverUrl = saveCover(target, buf, realMime, coverVer);
+    const oldCover = book.coverUrl;
+    const history = Array.isArray(book.coverFiles) ? book.coverFiles : [];
+    const legacy = `/api/covers/${crypto.createHash('sha1').update(String(book.bookUrl)).digest('hex').slice(0, 16)}`;
+    const oldMine = oldCover && (history.includes(oldCover) || String(oldCover).startsWith(legacy));
+    book.coverUrl = coverUrl;
+    book.coverSource = 'client';
+    book.coverAt = Date.now();
+    book.coverFiles = [...history, coverUrl].slice(-20);
+    store.upsertBook(book);
+    if (oldMine) removeOldCover(oldCover, coverUrl);
+    events.broadcast({ type: 'cover', bookUrl: book.bookUrl, coverUrl, coverVer, via: 'app' });
+    return json(res, 200, { ok: true, coverUrl, size: buf.length, book: true, coverVer });
   }
 
   // App 上传书籍：把手机本地加的书推到 NAS 书架
@@ -4493,7 +4517,10 @@ function removeOldCover(oldUrl, newUrl) {
       if (item.coverData) {
         try {
           const buf = Buffer.from(String(item.coverData).replace(/^data:[^;]+;base64,/, ''), 'base64');
-          if (buf.length) inlineCover = saveCover(bookUrl, buf, item.coverMime || 'image/jpeg', Number(item.coverVer) || 0);
+          if (buf.length) {
+            const realM = detectImageMime(buf);
+            if (realM) inlineCover = saveCover(bookUrl, buf, realM, normalizeCoverVer(item.coverVer));
+          }
         } catch {
           /* 忽略坏图片 */
         }
@@ -5248,6 +5275,7 @@ function removeOldCover(oldUrl, newUrl) {
       since: searchParams.get('since') || 0,
       full: searchParams.get('full') === '1',
       version: APP_VERSION,
+      base: directBase(req),
     });
     return json(res, 200, payload);
   }
