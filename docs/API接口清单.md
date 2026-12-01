@@ -1,6 +1,6 @@
 # FnReader 接口清单（按类别）
 
-> 适用版本：FnReader 4.0.17+
+> 适用版本：FnReader 4.0.20+
 > 默认「广域网模式」下，除 `⚪公共` 外所有 `/api/*` 都需要 `X-Api-Token`、`?token=` 或登录 cookie；
 > 「局域网模式」仅私网 IP 可免登录。图例：✅ 访问令牌/登录 · ⚪ 公开 · ⬆ 上传令牌 · 🔑 登录专用。
 
@@ -79,7 +79,12 @@
 - `coverVer` 可选；带新版本号时文件名变化，避免 7 天强缓存
 - 返回 `{ok, coverUrl, size, book, coverVer}`；命中书架会更新 `coverUrl/coverAt/coverSource`
 - 不带 `coverVer` 时行为与旧版一致（文件名 `sha1(bookUrl)`）
-- 服务端会删除旧封面文件，并广播 `cover` 事件给 Web
+- 服务端会删除本书旧封面文件，并广播 `cover` 事件给 Web
+- `coverVer` 仅接受 0..2^53-1 的安全整数，其他归 0
+- JSON 与二进制两条路径都限制 8 MB，超过返回 413 `too-large`
+- 只接受 png/jpeg/webp/gif 魔数，svg/html 返回 400 `cover-mime`
+- `bookUrl` 不在书架返回 400 `book-not-found`，不落盘
+- `/api/m/sync?full=1` 的 `coverUrl` 返回绝对地址（与 `/api/books` 一致）
 
 ## 5. 搜索、目录、正文
 
