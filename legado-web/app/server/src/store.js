@@ -8,6 +8,42 @@ const FILES = {
   books: path.join(DATA_DIR, 'books.json'),
   config: path.join(DATA_DIR, 'config.json'),
 };
+// P1-9：阅读进度单独存 progress.json（按 bookUrl 的 KV），
+// 避免每次翻章都把整个 books.json（可能几 MB）同步重写一遍。
+const PROGRESS_FILE = path.join(DATA_DIR, 'progress.json');
+let progressMap = null;
+let progressTimer = null;
+
+function loadProgress() {
+  if (progressMap) return progressMap;
+  try {
+    progressMap = JSON.parse(fs.readFileSync(PROGRESS_FILE, 'utf8')) || {};
+  } catch {
+    progressMap = {};
+  }
+  return progressMap;
+}
+
+function writeProgress() {
+  try {
+    ensureDir();
+    const tmp = PROGRESS_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(loadProgress()), 'utf8');
+    fs.renameSync(tmp, PROGRESS_FILE);
+  } catch {
+    /* 进度落盘失败不阻塞阅读 */
+  }
+}
+
+/** 5 秒合并落盘：连续翻章只写一次 progress.json */
+function flushProgressSoon() {
+  if (progressTimer) return;
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    writeProgress();
+  }, 5000);
+  if (progressTimer.unref) progressTimer.unref();
+}
 
 const DEFAULT_CONFIG = {
   theme: 'amazon',
@@ -73,9 +109,13 @@ function load() {
       return src;
     }
   };
+  const progress = loadProgress();
   cache = {
     sources: read(FILES.sources, []).map(normalize),
-    books: read(FILES.books, []),
+    books: read(FILES.books, []).map((b) => {
+      const p = b && b.bookUrl ? progress[b.bookUrl] : null;
+      return p ? { ...b, ...p } : b;
+    }),
     config: { ...DEFAULT_CONFIG, ...read(FILES.config, {}) },
   };
   return cache;
@@ -146,6 +186,29 @@ const store = {
     else books.unshift(book);
     persist('books');
     return idx >= 0 ? books[idx] : books[0];
+  },
+  /**
+   * P1-9：只写进度域。内存里立刻生效，落盘合并到 progress.json（5 秒批量 + 原子写），
+   * books.json 不再因为翻一章就被全量同步重写。
+   */
+  saveProgress(bookUrl, fields) {
+    const url = String(bookUrl || '');
+    if (!url) return null;
+    const map = loadProgress();
+    const rec = { ...(map[url] || {}), ...fields };
+    map[url] = rec;
+    const book = load().books.find((b) => b.bookUrl === url);
+    if (book) Object.assign(book, fields);
+    flushProgressSoon();
+    return rec;
+  },
+  /** 立即落盘（退出/测试用） */
+  flushProgress() {
+    if (progressTimer) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
+    writeProgress();
   },
   removeBook(bookUrl) {
     const books = load().books;

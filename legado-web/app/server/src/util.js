@@ -1,5 +1,24 @@
 'use strict';
 const zlib = require('node:zlib');
+const pools = require('./core/request-pool');
+const { assertSafeUrl } = require('./core/safe-path');
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+// P1-8：把本次请求的取消信号放进 AsyncLocalStorage，SSE 断开时整条抓取链中断
+const signalStore = new AsyncLocalStorage();
+function runWithSignal(signal, fn) {
+  return signalStore.run(signal, fn);
+}
+function attachSignal(controller) {
+  const ext = signalStore.getStore();
+  if (!ext) return;
+  if (ext.aborted) {
+    controller.abort();
+    return;
+  }
+  ext.addEventListener('abort', () => controller.abort(), { once: true });
+}
+
 // 通用工具：HTTP 抓取（cookie/编码/重定向）、文本处理、JSON path
 
 const DEFAULT_UA =
@@ -60,22 +79,26 @@ function decodeBody(buf, contentType) {
  * 抓取网页
  * @returns {Promise<{body:string, url:string, status:number, contentType:string}>}
  */
-const MAX_CONCURRENCY = Math.max(1, Number(process.env.LEGADO_MAX_CONCURRENCY || 4));
-let activeSlots = 0;
-const slotQueue = [];
-
-function acquireSlot() {
-  if (activeSlots < MAX_CONCURRENCY) {
-    activeSlots++;
-    return Promise.resolve();
+/** 手动手动跟随重定向，每一跳都做 SSRF 校验，避免跳到内网 */
+async function safeFetch(url, init = {}) {
+  let current = String(url);
+  let opts = init;
+  for (let i = 0; i < 6; i++) {
+    await assertSafeUrl(current);
+    const res = await fetch(current, { ...opts, redirect: 'manual' });
+    const status = res.status;
+    if ([301, 302, 303, 307, 308].includes(status)) {
+      const loc = res.headers.get('location');
+      if (!loc) return res;
+      let next;
+      try { next = new URL(loc, current).toString(); } catch { throw new Error('bad redirect'); }
+      if (status === 303) opts = { ...opts, method: 'GET', body: undefined };
+      current = next;
+      continue;
+    }
+    return res;
   }
-  return new Promise((resolve) => slotQueue.push(resolve));
-}
-
-function releaseSlot() {
-  const next = slotQueue.shift();
-  if (next) next();
-  else activeSlots--;
+  throw new Error('too many redirects');
 }
 
 async function requestOnce(url, options = {}) {
@@ -100,14 +123,14 @@ async function requestOnce(url, options = {}) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  attachSignal(controller);
   try {
     let res;
     try {
-      res = await fetch(url, {
+      res = await safeFetch(url, {
         method,
         headers: h,
         body: method === 'GET' || method === 'HEAD' ? undefined : body,
-        redirect: 'follow',
         signal: controller.signal,
       });
     } catch (err) {
@@ -138,7 +161,7 @@ async function requestOnce(url, options = {}) {
  * 并发刻意压低：NAS 的 NAT/带宽有限，并发过高会导致大量连接超时
  */
 async function request(url, options = {}) {
-  await acquireSlot();
+  await pools.acquire(options.pool || 'default');
   try {
     try {
       return await requestOnce(url, options);
@@ -150,7 +173,7 @@ async function request(url, options = {}) {
       throw e;
     }
   } finally {
-    releaseSlot();
+    pools.release(options.pool || 'default');
   }
 }
 
@@ -258,6 +281,15 @@ function collectDeep(obj, key, out) {
  * 抓取二进制内容（图片等），返回 Buffer 与 content-type
  */
 async function requestBinary(url, options = {}) {
+  await pools.acquire('image');
+  try {
+    return await requestBinaryOnce(url, options);
+  } finally {
+    pools.release('image');
+  }
+}
+
+async function requestBinaryOnce(url, options = {}) {
   const { headers = {}, timeout = 15000, referer = null } = options;
   const h = {
     'User-Agent': DEFAULT_UA,
@@ -270,12 +302,9 @@ async function requestBinary(url, options = {}) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  attachSignal(controller);
   try {
-    const res = await fetch(url, {
-      headers: h,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
+    const res = await safeFetch(url, { headers: h, signal: controller.signal });
     const buffer = Buffer.from(await res.arrayBuffer());
     return { buffer, contentType: res.headers.get('content-type') || '', status: res.status };
   } finally {
@@ -283,4 +312,35 @@ async function requestBinary(url, options = {}) {
   }
 }
 
-module.exports = { DEFAULT_UA, request, requestBinary, absoluteUrl, decodeEntities, htmlToParagraphs, jsonPath, escapeRegExp };
+/** Legado 书源 header 兼容：JSON 对象、多行 "K":"V"、K: V 单行 */
+function parseHeaderText(header) {
+  if (!header) return {};
+  if (typeof header === 'object') return header;
+  const text = String(header).trim();
+  if (!text) return {};
+  try {
+    const obj = JSON.parse(text);
+    if (obj && typeof obj === 'object') return obj;
+  } catch { /* fallthrough */ }
+  const out = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^["']?([^"'\s:=]+)["']?\s*[:=]\s*["']?(.*?)["']?\s*,?$/);
+    if (m) out[m[1]] = m[2];
+  }
+  return out;
+}
+
+/** 从 Set-Cookie 行数组写回进程内 cookieJar（供 java.ajax 同步子进程使用） */
+function storeCookiesFromLines(url, lines) {
+  if (!Array.isArray(lines) || !lines.length) return;
+  const host = hostOf(url);
+  let jar = cookieJar.get(host);
+  if (!jar) jar = new Map(), cookieJar.set(host, jar);
+  for (const line of lines) {
+    const [pair] = String(line).split(';');
+    const idx = pair.indexOf('=');
+    if (idx > 0) jar.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+  }
+}
+
+module.exports = { DEFAULT_UA, request, requestBinary, absoluteUrl, decodeEntities, htmlToParagraphs, jsonPath, escapeRegExp, runWithSignal, decodeBody, parseHeaderText, getCookieHeader, storeCookiesFromLines };

@@ -1,6 +1,6 @@
 # App 同步接口
 
-> 适用版本：FnReader 4.0.20+（历史章节保留，新增 §19/§20）
+> 适用版本：FnReader 4.0.21+（历史章节保留，新增 §19/§20）
 
 这份文档面向**要在别的客户端里复刻书架**的开发者（或让 AI 写客户端时的输入）。
 一次请求就能拿到：书架、阅读进度、书源配置。
@@ -1351,7 +1351,7 @@ POST /api/connect/pair
 
 响应新增 `bind`：`{bound:true,...}` 或 `{bound:false,reason:'toc-mismatch',currentTocHash,incomingTocHash}`。绑定后 `/api/content` 返回 `via:'local-md'`。
 
-### 20 本地书删除墓碑与设备归属（4.0.20+）
+### 20 本地书删除墓碑与设备归属（4.0.21+）
 
 - `POST /api/m/books` 的 `localFile=true` / `local://` 条目现在同样受删除墓碑约束：
   - 删除后客户端再同步，返回 `skippedDeleted+1`，不会重建
@@ -1359,3 +1359,13 @@ POST /api/connect/pair
 - 墓碑匹配：`local://` URL、按文件名生成的 pending URL、绑定后的 `ebook://sha1`、宽松书名（忽略“本地”前缀/书名号/标点/扩展名）
 - `addedBy`：两条上报路径都会记录 `x-device-id` 请求头（没有则 `unknown`），书架接口原样返回
 - `POST /api/m/progress/batch` 新建本地书时同样记录 `addedBy`，响应新增 `skippedDeleted`
+
+### 20.x 目录字段（4.0.21）
+
+`GET /api/toc?url=` 返回 `{chapters,tocAt,stale?}`：
+
+- `tocAt`：目录解析时间（毫秒）
+- `stale:true`：返回的是缓存，后台正在刷新；刷新完成会通过 SSE 发 `{type:"toc"}`
+- `refresh=1`：强制刷新并绕过 10 分钟失败冷却
+- `local=1`：跳过软总线手机解析（诊断）
+- 本地电子书 `ebook://` 也返回 `tocAt`

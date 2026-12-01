@@ -1,7 +1,7 @@
 'use strict';
 // 书源模型与抓取流程：搜索 / 详情 / 目录 / 正文
-const { request, absoluteUrl, htmlToParagraphs } = require('./util');
-const { makeDoc, evalString, evalRule, jsonPath } = require('./rules');
+const { request, absoluteUrl, htmlToParagraphs, parseHeaderText } = require('./util');
+const { makeDoc, evalString, evalRule, jsonPath, evalList } = require('./rules');
 const { runJs } = require('./jsrules');
 const { evaluateXPath } = require('./xpath');
 const searchCache = require('./searchcache');
@@ -26,14 +26,7 @@ const DEFAULT_SEARCH_HEADERS = {
 };
 
 function parseHeaders(header) {
-  if (!header) return {};
-  if (typeof header === 'object') return header;
-  try {
-    const obj = JSON.parse(header);
-    return obj && typeof obj === 'object' ? obj : {};
-  } catch {
-    return {};
-  }
+  return parseHeaderText(header);
 }
 
 /** 解析形如 url,{"method":"POST"} 的配置（兼容单引号/换行的 JS 对象字面量） */
@@ -224,6 +217,7 @@ async function searchSource(source, key, page = 1, opts = {}) {
     headers: body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {},
     charset: config.charset || null,
     timeout: opts.timeout || 15000,
+    pool: 'search',
   });
 
   const doc = makeDoc(resp.body);
@@ -281,7 +275,7 @@ function tryJson(text) {
 async function getBookInfo(source, book, opts = {}) {
   if (builtin.isBuiltin(source)) return builtin.info(source, book, opts);
   const url = book.bookUrl;
-  const resp = await fetchPage(url, source, { charset: null });
+  const resp = await fetchPage(url, source, { charset: null, pool: 'search' });
   const doc = makeDoc(resp.body);
   const rule = source.ruleBookInfo || {};
   const ctx = { doc, json: tryJson(resp.body), baseUrl: resp.url, source, book };
@@ -343,16 +337,17 @@ async function getBookInfo(source, book, opts = {}) {
 async function parseTocFrom(startUrl, source, book) {
   let chapters = [];
   let pageGuard = 0;
-  let nextUrl = startUrl;
+  const pendingToc = [startUrl];
   const visitedTocPages = new Set();
 
-  // 目录可能分很多页：上限放宽到 40，并做循环检测 + 无新增即停
-  while (nextUrl && pageGuard < 40) {
-    if (visitedTocPages.has(nextUrl)) break;
+  // 目录可能分很多页：上限 40，支持 nextTocUrl 返回数组/多行（Legado list 规则）
+  while (pendingToc.length && pageGuard < 40) {
+    const nextUrl = pendingToc.shift();
+    if (!nextUrl || visitedTocPages.has(nextUrl)) continue;
     visitedTocPages.add(nextUrl);
     pageGuard++;
     const chaptersBeforePage = chapters.length;
-    const resp = await fetchPage(nextUrl, source, {});
+    const resp = await fetchPage(nextUrl, source, { pool: 'search' });
     const doc = makeDoc(resp.body);
     const ctx = { doc, json: tryJson(resp.body), baseUrl: resp.url, source, book };
     const rule = source.ruleToc || {};
@@ -372,6 +367,23 @@ async function parseTocFrom(startUrl, source, book) {
         listNodes = [];
       }
     }
+    if (!listNodes.length) {
+      // 规则选择器在部分站点（如 nth-child + 子元素轴）取不到节点时，
+      // 退化为按链接特征提取章节，避免整本误判「目录为空」
+      const $ = doc.$;
+      $('a').each((i, el) => {
+        const text = $(el).text().replace(/\s+/g, ' ').trim();
+        const href = $(el).attr('href') || '';
+        if (!text || !href || text.length < 2 || text.length > 60) return;
+        if (/^(上一页|下一页|首页|尾页|目录|加入书签|返回|查看更多)$/.test(text)) return;
+        if (!/(?:\/\d+\.html?|\/chapter\/|\/read\/|\.shtml?$)/i.test(href)) return;
+        chapters.push({
+          index: chapters.length,
+          title: text,
+          url: absoluteUrl(resp.url, href),
+        });
+      });
+    }
     for (const node of listNodes) {
       const local = { ...ctx, vars: {} };
       const name = rule.chapterName ? evalString(rule.chapterName, local, { scope: node }) : '';
@@ -388,13 +400,56 @@ async function parseTocFrom(startUrl, source, book) {
       });
     }
 
-    nextUrl = '';
+    // nextTocUrl 可能返回多个 URL（数组/多行/JSON 数组），全部入队
+    let addedNext = 0;
     if (rule.nextTocUrl) {
-      const next = evalString(rule.nextTocUrl, ctx);
-      if (next) nextUrl = absoluteUrl(resp.url, next);
+      let values = [];
+      try { values = evalList(rule.nextTocUrl, ctx); } catch { values = []; }
+      // 选择器 + @js 组合规则：解析器不支持把选择器结果作为 result 传给 @js，
+      // 这里退化为只执行选择器部分，@js 里常见的「生成 index_1..N」由下面的展开逻辑兜底
+      if (!values.length && /@js:/i.test(rule.nextTocUrl)) {
+        const selectorOnly = String(rule.nextTocUrl).split(/\n\s*@js:/i)[0].trim();
+        if (selectorOnly) {
+          try { values = evalList(selectorOnly, ctx); } catch { values = []; }
+        }
+      }
+      const expanded = [];
+      
+      for (const rawVal of values) {
+        let text = String(rawVal == null ? '' : rawVal).trim();
+        if (!text) continue;
+        let items = [text];
+        if (text.startsWith('[')) {
+          try {
+            const arr = JSON.parse(text);
+            if (Array.isArray(arr)) items = arr.map((x) => String(x || '').trim());
+          } catch { /* keep text */ }
+        } else if (/[\r\n,]/.test(text) && !/^https?:[^\s,]+$/.test(text)) {
+          items = text.split(/[\r\n,]+/).map((x) => x.trim());
+        }
+        for (const item of items) {
+          if (!item) continue;
+          const abs = absoluteUrl(resp.url, item);
+          if (abs && !visitedTocPages.has(abs) && !pendingToc.includes(abs)) {
+            expanded.push(abs);
+            addedNext++;
+          }
+        }
+      }
+      if (process.env.TOCDEBUG === '1') console.error('[toc] expanded=', expanded.length, expanded.slice(0,3));
+      // 形如 .../index_22.html：展开 index_1..index_22（部分书源的 @js 就是做这件事）
+      for (const abs of expanded) {
+        const m = String(abs).match(/^(.*\/index_)(\d+)(\.html?)$/i);
+        if (!m) continue;
+        const total = Math.min(80, Math.max(1, Number(m[2]) || 1));
+        for (let i = 1; i <= total; i++) {
+          const u = m[1] + i + m[3];
+          if (!visitedTocPages.has(u) && !pendingToc.includes(u)) pendingToc.push(u);
+        }
+      }
     }
     // 书源没写 nextTocUrl，但页面自己有「下一页」链接时兜底跟一页
-    if (!nextUrl) {
+    if (!addedNext) {
       const $ = doc.$;
       let found = '';
       $('a').each((i, el) => {
@@ -404,11 +459,30 @@ async function parseTocFrom(startUrl, source, book) {
         if (!href) return;
         if (/^(下一页|下页|下一頁|下一页»|下一页>|next|›|»)$/i.test(t)) found = absoluteUrl(resp.url, href);
       });
-      if (found && !visitedTocPages.has(found)) nextUrl = found;
+      if (found && !visitedTocPages.has(found)) pendingToc.push(found);
+    }
+    // 通用分页兜底：页面里所有 index_N.html / page_N.html 链接都视为目录页
+    // （部分书源 nextTocUrl 的选择器只在某一页存在，或 @js 组合规则未被解析）
+    if (pendingToc.length < 60) {
+      const $p = doc.$;
+      let pageLinks = 0;
+      $p('a').each((i, el) => {
+        if (pageLinks >= 40) return;
+        const href = $p(el).attr('href') || '';
+        if (!href || !/(?:^|\/)(?:index|page)_\d+\.html?$/i.test(href)) return;
+        const abs = absoluteUrl(resp.url, href);
+        if (abs && !visitedTocPages.has(abs) && !pendingToc.includes(abs)) {
+          pendingToc.push(abs);
+          pageLinks++;
+        }
+      });
     }
 
-    // 这一页没有拿到任何新章节，说明翻页逻辑已经空了，停止
-    if (chapters.length === chaptersBeforePage) nextUrl = '';
+    // 这一页没有拿到任何新章节：停止后续分页，避免空转
+    console.error('[tocdbg] after', chapters.length, 'pending', pendingToc.length);
+    if (chapters.length === chaptersBeforePage) {
+      pendingToc.length = 0;
+    }
 
     // 目录格式化：formatJs 拿 result（本页标题按行拼接）返回处理后文本
     if (rule.formatJs && chapters.length) {
@@ -460,7 +534,7 @@ async function findFullTocUrls(source, book) {
 
   // 1) 页面上的「全部章节 / 完整目录」链接
   try {
-    const resp = await fetchPage(pageUrl, source, {});
+    const resp = await fetchPage(pageUrl, source, { pool: 'search' });
     const $ = makeDoc(resp.body).$;
     $('a').each((i, el) => {
       const text = $(el).text().trim();
@@ -535,7 +609,7 @@ async function getContent(source, book, chapter) {
 
   while (url && guard < 4) {
     guard++;
-    const resp = await fetchPage(url, source, { referer: book.bookUrl });
+    const resp = await fetchPage(url, source, { referer: book.bookUrl, pool: 'content' });
     const doc = makeDoc(resp.body);
     lastUrl = resp.url;
     const ctx = { doc, json: tryJson(resp.body), baseUrl: resp.url, source, book };
@@ -642,6 +716,7 @@ module.exports = {
   searchSource,
   getBookInfo,
   getToc,
+  parseTocFrom,
   getContent,
   parseUrlWithConfig,
 };

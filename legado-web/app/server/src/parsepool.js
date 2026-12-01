@@ -17,6 +17,7 @@ const WORKER_COUNT = Number.isFinite(configured) && configured >= 0
 // 表现为 /api/health 超时、SIGTERM 处理不到、最终被应用中心 kill -9）。
 // 现在所有书源解析一律下放 worker，主线程只做调度。
 const TASK_TIMEOUT_MS = Number(process.env.LEGADO_PARSE_TASK_TIMEOUT_MS || 30000);
+function taskTimeout(task) { return (task && task.timeoutMs) || TASK_TIMEOUT_MS; }
 const keepMainThread = process.env.LEGADO_PARSE_MAIN_THREAD === '1';
 
 function shouldOffload(source) {
@@ -95,7 +96,7 @@ class ParsePool {
     worker.unref();
   }
 
-  run(method, args) {
+  run(method, args, timeoutMs) {
     if (!METHODS.has(method)) return Promise.reject(new Error('不支持的解析方法: ' + method));
     let payload;
     try {
@@ -104,7 +105,7 @@ class ParsePool {
       return Promise.reject(new Error('解析参数无法序列化：' + (e.message || e)));
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ id: ++this.sequence, method, args: payload, resolve, reject });
+      this.queue.push({ id: ++this.sequence, method, args: payload, resolve, reject, timeoutMs });
       this.pump();
     });
   }
@@ -132,10 +133,10 @@ class ParsePool {
       if (slot.current || !this.queue.length) continue;
       const task = this.queue.shift();
       slot.current = task;
-      if (TASK_TIMEOUT_MS > 0) {
+      if (taskTimeout(task) > 0) {
         task.timer = setTimeout(
-          () => this.killSlot(slot, task, new Error(`书源解析超时（${TASK_TIMEOUT_MS}ms），已重建解析 worker`)),
-          TASK_TIMEOUT_MS
+          () => this.killSlot(slot, task, new Error(`书源解析超时（${taskTimeout(task)}ms），已重建解析 worker`)),
+          taskTimeout(task)
         );
         if (task.timer.unref) task.timer.unref();
       }
@@ -161,7 +162,7 @@ class ParsePool {
       completed: this.completed,
       failed: this.failed,
       timeouts: this.timeouts,
-      taskTimeoutMs: TASK_TIMEOUT_MS,
+      taskTimeoutMs: taskTimeout(task),
     };
   }
 

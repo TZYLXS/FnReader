@@ -1,6 +1,6 @@
 # FnReader 接口清单（按类别）
 
-> 适用版本：FnReader 4.0.20+
+> 适用版本：FnReader 4.0.21+
 > 默认「广域网模式」下，除 `⚪公共` 外所有 `/api/*` 都需要 `X-Api-Token`、`?token=` 或登录 cookie；
 > 「局域网模式」仅私网 IP 可免登录。图例：✅ 访问令牌/登录 · ⚪ 公开 · ⬆ 上传令牌 · 🔑 登录专用。
 
@@ -85,6 +85,31 @@
 - 只接受 png/jpeg/webp/gif 魔数，svg/html 返回 400 `cover-mime`
 - `bookUrl` 不在书架返回 400 `book-not-found`，不落盘
 - `/api/m/sync?full=1` 的 `coverUrl` 返回绝对地址（与 `/api/books` 一致）
+
+### 4.2 目录 GET /api/toc
+
+```
+GET /api/toc?url=<bookUrl>[&refresh=1][&local=1]
+```
+
+- 返回 `{chapters,tocAt,stale?}`；缓存超过 6 小时先返回旧目录并标 `stale:true`，后台刷新后通过 SSE `{type:"toc"}` 通知
+- `refresh=1` 强制刷新，并绕过目录失败后的 10 分钟冷却
+- `local=1` 跳过软总线手机解析，强制本机解析（诊断用）
+- 本地电子书 `ebook://` 同样返回 `tocAt`
+
+### 4.4 出站请求安全
+
+- 书源/正文/图片/`@js java.ajax` 的出站请求统一校验目标地址，默认拒绝回环、私网、链路本地、云元数据地址
+- 重定向逐跳校验；本地测试需要访问私网时可设置 `LEGADO_SSRF_ALLOW_PRIVATE=1`
+
+### 4.3 清除本书缓存 POST /api/cache/book
+
+```json
+{ "url": "https://…" }
+```
+
+- 返回 `{ok,cleared,total,ttlDays}`
+- 仅清理该书正文/磁盘缓存，不动书架与进度
 
 ## 5. 搜索、目录、正文
 

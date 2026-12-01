@@ -1,6 +1,6 @@
 # WebDAV 接入（App 端零改动）
 
-> 适用版本：FnReader 4.0.17+（接口未变）
+> 适用版本：FnReader 4.0.21+（接口未变）
 
 服务端内置了一个精简 WebDAV，Legado（阅读）等 App 用现成的 WebDAV 功能即可接入，**不需要改客户端源码**。
 

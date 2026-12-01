@@ -5,6 +5,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
 const toastEl = $('#toast');
+let readerGestureDestroy = null;
 
 function coverSrc(url, bookUrl) {
   if (!url) return '';
@@ -164,6 +165,28 @@ function connectEvents() {
         toast('App 已更新封面');
         return;
       }
+      // P1-1：目录后台刷新完成，就地更新章节数；阅读中且同一本书时重拉目录
+      if (msg.type === 'toc') {
+        const b = (state.books || []).find((x) => x.bookUrl === msg.bookUrl);
+        if (b && msg.total) b.totalChapterNum = msg.total;
+        const r = state.reader;
+        if (r && r.book && r.book.bookUrl === msg.bookUrl) {
+          api('/toc?url=' + encodeURIComponent(msg.bookUrl))
+            .then((res) => {
+              if (state.reader !== r || !res || !Array.isArray(res.chapters) || !res.chapters.length) return;
+              const before = r.chapters.length;
+              r.chapters = res.chapters;
+              r.book.chapters = res.chapters;
+              r.book.totalChapterNum = res.chapters.length;
+              renderCatalogList();
+              updateReaderMeta();
+              if (before !== res.chapters.length) toast(`目录已更新：${before} → ${res.chapters.length} 章`);
+            })
+            .catch(() => {});
+        }
+        if (location.hash.startsWith('#/shelf')) renderShelf();
+        return;
+      }
       if (msg.type !== 'progress') return;
       const book = (state.books || []).find((b) => b.bookUrl === msg.bookUrl);
       if (book) {
@@ -211,6 +234,15 @@ async function router() {
     state.search.running = false;
   }
   window.scrollTo(0, 0);
+  // P2-5：离开阅读页时解绑键盘/手势监听，避免返回后重复绑定导致一键翻两章
+  if (!reading && readerGestureDestroy) {
+    try {
+      readerGestureDestroy();
+    } catch {
+      /* ignore */
+    }
+    readerGestureDestroy = null;
+  }
   let rendered;
   if (path === '/shelf') rendered = renderShelf();
   else if (path === '/search') rendered = renderSearch();
@@ -1307,18 +1339,44 @@ function finishSearch() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 确保 PDF 原页已渲染，返回总页数（0 表示失败） */
-async function ensurePages(sha1, onProgress) {
+/** P2-3：外链图片统一走 /api/image 代理，避免直连、防盗链和协议相对地址绕过 */
+function readerImageSrc(raw, bookUrl) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/api/')) return '.' + s;
+  const book = bookUrl ? '&book=' + encodeURIComponent(bookUrl) : '';
+  if (s.startsWith('//')) return './api/image?url=' + encodeURIComponent('https:' + s) + book;
+  if (/^https?:\/\//i.test(s)) return './api/image?url=' + encodeURIComponent(s) + book;
+  return s;
+}
+
+/** P1-6：唯一的 PDF 原页轮询（可取消）。返回页数，0 表示失败/被取消 */
+async function waitForPages(sha1, { onProgress, token, timeoutMs = 240000, intervalMs = 1500 } = {}) {
+  const cancelled = () => !!(token && token.cancelled);
   let st = await api('/ebook/pages?sha1=' + encodeURIComponent(sha1)).catch(() => null);
   if (st && st.ready) return st.count || 0;
+  if (cancelled()) return 0;
   await api('/ebook/pages', { method: 'POST', body: { sha1 } }).catch(() => {});
-  for (let i = 0; i < 240; i++) {
-    await sleep(1000);
+  let i = 0;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cancelled()) return 0;
+    await sleep(intervalMs);
+    if (cancelled()) return 0;
     st = await api('/ebook/pages?sha1=' + encodeURIComponent(sha1)).catch(() => null);
     if (onProgress) onProgress(st);
     if (st && st.ready) return st.count || 0;
+    if (i === 3 && st && !st.rendering && !st.ready) {
+      await api('/ebook/pages', { method: 'POST', body: { sha1 } }).catch(() => {});
+    }
     if (i > 10 && st && !st.rendering && !st.ready) break;
+    i++;
   }
   return 0;
+}
+
+async function ensurePages(sha1, onProgress) {
+  return waitForPages(sha1, { onProgress });
 }
 
 async function openReader(bookUrl, wantTitle) {
@@ -1407,7 +1465,7 @@ function showReaderError(message, book, fromToc) {
     <div class="hint">${esc(message)}</div>
     <div class="reader-error-actions">
       <button class="btn primary" id="re-switch">换源</button>
-      ${fromToc ? '<button class="btn" id="re-retry">重试</button>' : ''}
+      <button class="btn" id="re-retry">重试</button>
       <a class="btn" href="#/shelf">返回书架</a>
     </div>
     <div class="reader-error-tip">换源会按书名重新搜索其它书源，并尽量保留当前阅读进度。</div>
@@ -1517,7 +1575,16 @@ function renderReaderShell() {
   $('#next').onclick = () => gotoChapter(state.reader.index + 1);
   $('#reader-settings').onclick = openReaderSettings;
   if (window.ReaderGestures && $('#article-wrap')) {
-    window.ReaderGestures.bind($('#article-wrap'), {
+    // 重复打开阅读页时先解绑上一轮，否则 keydown 会叠加成一次翻两章
+    if (readerGestureDestroy) {
+      try {
+        readerGestureDestroy();
+      } catch {
+        /* ignore */
+      }
+      readerGestureDestroy = null;
+    }
+    readerGestureDestroy = window.ReaderGestures.bind($('#article-wrap'), {
       navigate: (delta) => {
         const rr = state.reader;
         if (!rr) return;
@@ -1537,18 +1604,52 @@ function renderReaderShell() {
   }
 
   const list = $('#chapter-list');
-  list.innerHTML = state.reader.chapters
-    .map((c, i) => `<div class="item" data-i="${i}"><span class="no">${i + 1}</span>${esc(c.title)}</div>`)
-    .join('');
+  // P1-5：首屏只画 300 条，滚到接近底部再追加，上万章目录不再卡主线程
+  renderCatalogList(CATALOG_PAGE);
   list.onclick = (e) => {
     const item = e.target.closest('.item');
     if (!item) return;
     toggleDrawer();
     gotoChapter(Number(item.dataset.i));
   };
+}
 
+/** P1-1/P1-5：目录列表分页渲染，首屏 300 条，滚动追加 */
+const CATALOG_PAGE = 300;
+let catalogShown = 0;
+function catalogItemHtml(c, i) {
+  return `<div class="item" data-i="${i}"><span class="no">${i + 1}</span>${esc(c.title)}</div>`;
+}
+function updateCatalogSub() {
+  const r = state.reader;
   const sub = $('#drawer-sub');
-  if (sub) sub.textContent = `共 ${state.reader.chapters.length} 章`;
+  if (!r || !sub) return;
+  sub.textContent = catalogShown >= r.chapters.length
+    ? `共 ${r.chapters.length} 章`
+    : `共 ${r.chapters.length} 章（已显示 ${catalogShown}）`;
+}
+function renderCatalogList(limit) {
+  const r = state.reader;
+  const list = $('#chapter-list');
+  if (!r || !list) return;
+  catalogShown = Math.min(r.chapters.length, Number(limit) || CATALOG_PAGE);
+  list.innerHTML = r.chapters.slice(0, catalogShown).map(catalogItemHtml).join('');
+  updateCatalogSub();
+  list.onscroll = () => {
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 500) appendCatalogChunk();
+  };
+}
+function appendCatalogChunk(step) {
+  const r = state.reader;
+  const list = $('#chapter-list');
+  if (!r || !list || catalogShown >= r.chapters.length) return;
+  const next = Math.min(r.chapters.length, catalogShown + (Number(step) || CATALOG_PAGE));
+  list.insertAdjacentHTML(
+    'beforeend',
+    r.chapters.slice(catalogShown, next).map((c, i) => catalogItemHtml(c, catalogShown + i)).join('')
+  );
+  catalogShown = next;
+  updateCatalogSub();
 }
 
 function toggleDrawer() {
@@ -1622,6 +1723,14 @@ async function loadChapter(index) {
   const r = state.reader;
   if (!r) return;
   if (index < 0 || index >= r.chapters.length) return;
+  // P1-4：切章先销毁上一章的 IntersectionObserver；P1-6：取消上一轮的 PDF 轮询
+  if (r.chunk && typeof r.chunk.destroy === 'function') r.chunk.destroy();
+  r.chunk = null;
+  if (r.pageToken) r.pageToken.cancelled = true;
+  r.pageToken = null;
+  // P2-1：切章先中止上一次的正文请求，避免慢响应回来后覆盖新章
+  if (r.chapterAbort) r.chapterAbort.abort();
+  r.chapterAbort = new AbortController();
   r.index = index;
   const article = $('#article');
   article.innerHTML = `<div class="loading"><span class="spinner"></span> 正在加载…</div>`;
@@ -1635,7 +1744,7 @@ async function loadChapter(index) {
   if (r.pageMode) {
     const pageUrl = () => `./api/content?url=${encodeURIComponent(r.book.bookUrl)}&index=${index}&mode=page`;
     const fetchPage = async () => {
-      const resp = await fetch(pageUrl());
+      const resp = await fetch(pageUrl(), { signal: r.chapterAbort ? r.chapterAbort.signal : undefined });
       let body = {};
       try {
         body = await resp.json();
@@ -1648,20 +1757,21 @@ async function loadChapter(index) {
     if (got.status === 409 && got.body.needPages) {
       const sha = got.body.sha1;
       article.innerHTML = `<div class="loading"><span class="spinner"></span> 正在渲染原页（PDF 图表）…<div class="desc" id="page-progress" style="margin-top:8px"></div></div>`;
-      // 服务端已经在渲染；这里只等待，必要时再补一次触发
-      for (let i = 0; i < 300; i++) {
-        await new Promise((res) => setTimeout(res, 2000));
-        const st = await api('/ebook/pages?sha1=' + encodeURIComponent(sha)).catch(() => null);
-        const tip = $('#page-progress');
-        if (st && tip) tip.textContent = st.ready ? `已渲染 ${st.count} 页` : '渲染中…（首次约 1–2 分钟）';
-        if (st && st.ready) break;
-        if (i === 3 && st && !st.rendering && !st.ready) {
-          await api('/ebook/pages', { method: 'POST', body: { sha1: sha } }).catch(() => {});
-        }
-        if (i > 12 && st && !st.rendering && !st.ready) {
-          article.innerHTML = `<div class="loading">原页渲染失败（可在设置里查看日志）</div>`;
-          return;
-        }
+      // P1-6：统一走可取消的 waitForPages，切页/离开阅读器时立刻中止
+      r.pageToken = { cancelled: false };
+      const count = await waitForPages(sha, {
+        token: r.pageToken,
+        timeoutMs: 300000,
+        intervalMs: 2000,
+        onProgress: (st) => {
+          const tip = $('#page-progress');
+          if (st && tip) tip.textContent = st.ready ? `已渲染 ${st.count} 页` : '渲染中…（首次约 1–2 分钟）';
+        },
+      });
+      if (r.index !== index) return;
+      if (!count) {
+        article.innerHTML = `<div class="loading">原页渲染失败（可在设置里查看日志）</div>`;
+        return;
       }
       got = await fetchPage();
     }
@@ -1672,13 +1782,24 @@ async function loadChapter(index) {
     }
   } else {
     // 4.0.19：分段拉取。超长单章（几万段/40MB）一次取全会把浏览器拖死，首屏只要 800 段
-    data = await api(`/content?url=${encodeURIComponent(r.book.bookUrl)}&index=${index}&p0=0&pn=800`).catch((e) => ({ error: e.message }));
+    data = await api(`/content?url=${encodeURIComponent(r.book.bookUrl)}&index=${index}&p0=0&pn=800`, {
+      signal: r.chapterAbort.signal,
+    }).catch((e) => ({ error: e.message }));
   }
   if (r.index !== index) return;
   if (data.error) {
-    article.innerHTML = `<div class="loading">加载失败：${esc(data.error)}</div>`;
+    // P1-3：失败章标记可重入，正文区内直接给重试按钮
+    r.failed = index;
+    article.innerHTML = `<div class="loading">加载失败：${esc(data.error)}<div style="margin-top:12px"><button class="btn primary" id="chapter-retry">重试本章</button></div></div>`;
+    const retry = $('#chapter-retry');
+    if (retry) retry.onclick = () => loadChapter(index);
     return;
   }
+  r.failed = null;
+  // P1-2：记录本章段落总数，作为段落级进度的分母
+  r.paraTotal = Number(data.paraTotal || (Array.isArray(data.paragraphs) ? data.paragraphs.length : 0)) || 0;
+  r.pos = 0;
+  r.chunk = null;
   article.innerHTML = '';
   const h = document.createElement('h2');
   h.className = 'chapter-head';
@@ -1717,7 +1838,9 @@ async function loadChapter(index) {
         img.loading = 'lazy';
         // 服务端返回的是 /api/... 绝对路径；本应用可能在网关子路径下（/app/legado-web/），要改相对
         const raw = String(p.t);
-        img.src = raw.startsWith('/api/') ? '.' + raw : raw;
+        // P2-2：先占位再加载，避免图片到达时正文跳动
+        img.style.aspectRatio = '3 / 4';
+        img.src = readerImageSrc(raw, r && r.book ? r.book.bookUrl : '');
         article.appendChild(img);
         continue;
       }
@@ -1729,6 +1852,12 @@ async function loadChapter(index) {
   updateReaderMeta();
   // 内容整体替换后浏览器会把位置「锚」在底部，翻章后要重置到顶部
   article.style.overflowAnchor = 'none';
+  // P2-2：翻章后恢复 overflow-anchor，避免图片加载时浏览器把视口锚在底部
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (article.isConnected) article.style.overflowAnchor = '';
+    })
+  );
   if (r && r.turnDirection && article.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     article.animate(
       [{ opacity: 0.72, transform: `translateX(${r.turnDirection * 14}px)` }, { opacity: 1, transform: 'translateX(0)' }],
@@ -1743,10 +1872,16 @@ async function loadChapter(index) {
     const wrap = article.closest('.article-wrap');
     if (wrap) wrap.scrollTop = 0;
   };
-  toTop();
-  requestAnimationFrame(toTop);
-  setTimeout(toTop, 60);
-  saveProgress();
+  // P1-2：本章就是上次读到的章且有段落偏移时恢复位置，否则回到顶部并记录进度
+  const savedPos = index === Number(r.book.durChapterIndex || 0) ? Number(r.book.durChapterPos || 0) : 0;
+  if (savedPos > 0) {
+    restoreReaderPos(savedPos);
+  } else {
+    toTop();
+    requestAnimationFrame(toTop);
+    setTimeout(toTop, 60);
+    saveProgress();
+  }
 }
 
 /** 超长单章的增量加载器：保持滚动位置不跳，滚到底部附近自动续拉下一段（4.0.19） */
@@ -1774,7 +1909,9 @@ function mountChunkLoader({ body, tip, sentinel, data, index, r }) {
         img.className = 'page-img';
         img.loading = 'lazy';
         const raw = String(p.t);
-        img.src = raw.startsWith('/api/') ? '.' + raw : raw;
+        // P2-2：先占位再加载，避免图片到达时正文跳动
+        img.style.aspectRatio = '3 / 4';
+        img.src = readerImageSrc(raw, r && r.book ? r.book.bookUrl : '');
         frag.appendChild(img);
         continue;
       }
@@ -1809,8 +1946,31 @@ function mountChunkLoader({ body, tip, sentinel, data, index, r }) {
   };
   fill(data.paragraphs);
   paint();
+  let io = null;
+  // P1-2：把增量加载器暴露给进度恢复逻辑，深段位可先续拉到目标段附近
+  // P1-4：destroy 供切章时清理 IntersectionObserver，避免每章泄漏一个 observer
+  r.chunk = {
+    get loaded() { return loaded; },
+    get total() { return total; },
+    more,
+    async fillTo(target, maxBatches = 10) {
+      let n = 0;
+      while (loaded < target && next && n < maxBatches) {
+        await more();
+        n++;
+      }
+      return loaded;
+    },
+    destroy() {
+      if (io) {
+        io.disconnect();
+        io = null;
+      }
+      tip.onclick = null;
+    },
+  };
   if ('IntersectionObserver' in window) {
-    const io = new IntersectionObserver(
+    io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) more();
       },
@@ -1823,12 +1983,102 @@ function mountChunkLoader({ body, tip, sentinel, data, index, r }) {
   }
 }
 
+/** P1-2：取当前滚动偏移。阅读页在部分主题下由 body 承担滚动，window.scrollY 恒为 0 */
+function scrollYNow() {
+  return (
+    (window.scrollY || 0) ||
+    (document.scrollingElement ? document.scrollingElement.scrollTop : 0) ||
+    (document.body ? document.body.scrollTop : 0) ||
+    0
+  );
+}
+
+/** P1-2：写入滚动偏移，同时覆盖 body / documentElement 两种滚动容器 */
+function setScrollYNow(y) {
+  const target = Math.max(0, Number(y) || 0);
+  window.scrollTo(0, target);
+  if (document.scrollingElement) document.scrollingElement.scrollTop = target;
+  if (document.body) document.body.scrollTop = target;
+}
+
+/** P1-2：把当前滚动位置换算成本章内的段落偏移（0..paraTotal） */
+function currentParaPos(r, fallback) {
+  const article = $('#article');
+  const total = Number((r && r.paraTotal) || 0);
+  if (!article || !total) return Math.max(0, Number(fallback) || 0);
+  const y = scrollYNow();
+  const paras = article.querySelectorAll('p');
+  if (paras.length) {
+    let idx = 0;
+    for (let i = 0; i < paras.length; i++) {
+      const top = paras[i].getBoundingClientRect().top + y;
+      if (top <= y + 8) idx = i;
+      else break;
+    }
+    return Math.max(0, Math.min(total - 1, idx));
+  }
+  // 纯图片章没有 p，退回按文章高度比例估算
+  const docTop = article.getBoundingClientRect().top + y;
+  const passed = Math.max(0, y - docTop);
+  const ratio = Math.min(1, passed / Math.max(1, article.offsetHeight));
+  return Math.max(0, Math.min(total - 1, Math.round(ratio * total)));
+}
+
+/** P1-2：滚到本章第 pos 段（优先按真实段落定位，段落未加载时按比例兜底） */
+function scrollToPara(pos, total) {
+  const r = state.reader;
+  const article = $('#article');
+  if (!r || !article) return;
+  const denom = Number(total || r.paraTotal || 0);
+  if (!denom) return;
+  const y = scrollYNow();
+  const paras = article.querySelectorAll('p');
+  const want = Math.max(0, Number(pos) || 0);
+  const idx = paras.length ? Math.min(want, paras.length - 1) : 0;
+  let target;
+  if (paras.length) {
+    const docTop = paras[idx].getBoundingClientRect().top + y;
+    target = Math.max(0, docTop - 6);
+  } else {
+    const ratio = Math.max(0, Math.min(1, want / denom));
+    const artTop = article.getBoundingClientRect().top + y;
+    target = Math.max(0, artTop + ratio * article.offsetHeight - 6);
+  }
+  r.restoring = true;
+  setScrollYNow(target);
+  const wrap = article.closest('.article-wrap');
+  if (wrap) wrap.scrollTop = 0;
+  r.pos = idx;
+  updateReaderMeta();
+  setTimeout(() => {
+    r.restoring = false;
+    saveProgress();
+  }, 300);
+}
+
+/** P1-2：打开章节后恢复上次读到的段落；超长单章先续拉到目标段附近再滚 */
+async function restoreReaderPos(pos) {
+  const r = state.reader;
+  if (!r) return;
+  const target = Math.max(0, Number(pos) || 0);
+  const total = Number(r.paraTotal || 0);
+  if (!total) return saveProgress();
+  const chunk = r.chunk;
+  if (chunk && chunk.total && chunk.loaded < target) {
+    // 深段位：最多续拉 10 批（约 8000 段），超出就停在已加载处，避免一次拉满 43MB 整章
+    await chunk.fillTo(target, 10).catch(() => {});
+  }
+  scrollToPara(Math.min(target, chunk && chunk.total ? chunk.loaded : target), total);
+}
+
 /** 顶部书名、底部进度、进度条 */
 function updateReaderMeta() {
   const r = state.reader;
   if (!r) return;
   const total = (r.pageMode && r.pageTotal) || r.chapters.length || 1;
-  const pct = Math.round(((r.index + 1) / total) * 100);
+  const paraTotal = Number(r.paraTotal || 0);
+  const frac = paraTotal > 0 && !r.pageMode ? Math.min(1, Math.max(0, Number(r.pos || 0) / paraTotal)) : 0;
+  const pct = Math.max(0, Math.min(100, Math.round(((r.index + frac) / total) * 100)));
   const bt = $('#book-title');
   if (bt) bt.textContent = r.book.name;
   const info = $('#foot-info');
@@ -1841,7 +2091,8 @@ function gotoChapter(index) {
   const r = state.reader;
   const max = r && r.pageMode && r.pageTotal ? r.pageTotal : r && r.chapters.length;
   if (!r || index < 0 || index >= max) return;
-  if (state.reader.index === index) return;
+  // P1-3：同一章只在「不是失败章」时才短路，失败章允许点同章重试
+  if (state.reader.index === index && state.reader.failed !== index) return;
   loadChapter(index);
 }
 
@@ -1849,19 +2100,42 @@ let progressTimer;
 function saveProgress() {
   const r = state.reader;
   if (!r) return;
+  if (r.restoring) return;
   clearTimeout(progressTimer);
   progressTimer = setTimeout(() => {
+    // P1-2：pos 由固定 0 改为当前段落偏移
+    const pos = currentParaPos(r, r.pos || 0);
+    r.pos = pos;
     api('/progress', {
       method: 'POST',
-      body: { bookUrl: r.book.bookUrl, index: r.index, pos: 0, title: r.chapters[r.index].title },
+      body: { bookUrl: r.book.bookUrl, index: r.index, pos, title: r.chapters[r.index].title },
     }).catch(() => {});
     const shelfBook = state.books.find((b) => b.bookUrl === r.book.bookUrl);
     if (shelfBook) {
       shelfBook.durChapterIndex = r.index;
       shelfBook.durChapterTitle = r.chapters[r.index].title;
+      shelfBook.durChapterPos = pos;
     }
   }, 600);
 }
+
+/** P1-2：滚动时更新段落偏移、底部百分比并防抖落盘 */
+let readerScrollTick = false;
+function onReaderScroll() {
+  if (readerScrollTick) return;
+  readerScrollTick = true;
+  requestAnimationFrame(() => {
+    readerScrollTick = false;
+    const r = state.reader;
+    if (!r || r.restoring) return;
+    r.pos = currentParaPos(r, r.pos || 0);
+    updateReaderMeta();
+    saveProgress();
+  });
+}
+window.addEventListener('scroll', onReaderScroll, { passive: true });
+// 阅读页在 body 承担滚动时不会触发 window 的 scroll，用文档捕获兜住
+document.addEventListener('scroll', onReaderScroll, { passive: true, capture: true });
 
 async function openSwitchSource(srcBook) {
   const r = state.reader;
@@ -1964,6 +2238,10 @@ function openReaderSettings() {
       <div class="label">整本下载<div class="desc">抓取全部章节，合并为一个 TXT</div></div>
       <button class="btn" id="dl-book">下载</button>
     </div>
+    <div class="row">
+      <div class="label">本书缓存<div class="desc">正文缓存保留 14 天，可清空后重新抓取</div></div>
+      <button class="btn" id="clear-book-cache">清除</button>
+    </div>
     <div class="modal-actions"><button class="btn primary" id="modal-close">完成</button></div>`;
 
   modal.classList.remove('hidden');
@@ -1975,6 +2253,21 @@ function openReaderSettings() {
       close();
       const b = state.reader && state.reader.book;
       if (b) startDownloadFlow(b.bookUrl, b.name);
+    };
+  // P2-6：清空本书正文缓存后重抓当前章
+  const clearCacheBtn = $('#clear-book-cache');
+  if (clearCacheBtn)
+    clearCacheBtn.onclick = async () => {
+      const b = state.reader && state.reader.book;
+      if (!b) return toast('先打开一本书');
+      try {
+        const r = await api('/cache/book', { method: 'POST', body: { url: b.bookUrl } });
+        close();
+        toast(`已清除 ${r.cleared || 0} 章缓存（保留期 ${r.ttlDays || 14} 天）`);
+        if (state.reader) loadChapter(state.reader.index);
+      } catch (e) {
+        toast('清除失败：' + (e.message || e));
+      }
     };
   modal.onclick = (e) => {
     if (e.target === modal) close();
@@ -3953,6 +4246,8 @@ window.addEventListener('pagehide', () => {
   if (state.reader) saveProgress();
 });
 document.addEventListener('keydown', (e) => {
+  // P2-5：阅读页键盘统一由 ReaderGestures 处理；这里只作为脚本缺失时的兜底，避免双绑定跳两章
+  if (window.ReaderGestures) return;
   if (!state.reader || location.hash.indexOf('/read') < 0) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (e.key === 'ArrowLeft') gotoChapter(state.reader.index - 1);

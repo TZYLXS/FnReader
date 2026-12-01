@@ -47,7 +47,7 @@ const {
   getContent: localGetContent,
 } = require('./books');
 const parsePool = require('./parsepool');
-const { request, requestBinary, absoluteUrl } = require('./util');
+const { request, requestBinary, absoluteUrl, runWithSignal } = require('./util');
 const { fetchFeed } = require('./feeds');
 const { getArticle } = require('./article');
 const replaceRules = require('./replace');
@@ -58,6 +58,7 @@ const { dedupeBooks } = require('./dedupe');
 const { dedupeCache, findExistingDir } = require('./cacheclean');
 const { mergeCache, writeAtomic } = require('./cachemerge');
 const tombstone = require('./tombstone');
+const { isInsideDir } = require('./core/safe-path');
 const { normalizeChapterList } = require('./chapter-order');
 const pyengine = require('./pyengine');
 const metaenrich = require('./metaenrich');
@@ -177,7 +178,7 @@ async function normalizeTocOffload(chapters) {
 async function getToc(source, book, opts = {}) {
   const chapters = !parsePool.shouldOffload(source)
     ? await localGetToc(source, book, opts)
-    : await parsePool.run('getToc', [source, book, opts]);
+    : await parsePool.run('getToc', [source, book, opts], 150000);
   return normalizeTocOffload(chapters);
 }
 
@@ -457,23 +458,60 @@ async function loadChapterContent(book, index) {
   }
 }
 
-/** 后台预取（不阻塞当前请求） */
+/** 后台预取：最多 2 路执行，翻页时取消上一轮未触发的 timer */
+const PREFETCH_MAX = Number(process.env.LEGADO_PREFETCH_MAX || 2);
+let prefetchActive = 0;
+const prefetchQueue = [];
+const prefetchTimers = new Map(); // bookUrl -> Set<timer>
+
+function prefetchCancel(bookUrl) {
+  const set = prefetchTimers.get(bookUrl);
+  if (set) {
+    for (const t of set) clearTimeout(t);
+    set.clear();
+    prefetchTimers.delete(bookUrl);
+  }
+  for (let i = prefetchQueue.length - 1; i >= 0; i--) {
+    if (prefetchQueue[i].bookUrl === bookUrl) {
+      prefetching.delete(prefetchQueue[i].key);
+      prefetchQueue.splice(i, 1);
+    }
+  }
+}
+
+function pumpPrefetch() {
+  while (prefetchActive < PREFETCH_MAX && prefetchQueue.length) {
+    const job = prefetchQueue.shift();
+    prefetchActive++;
+    (async () => {
+      try {
+        if (!cacheGet(job.key)) await loadChapterContent(job.book, job.index);
+      } catch {
+        /* 预取失败忽略 */
+      } finally {
+        prefetching.delete(job.key);
+        prefetchActive--;
+        pumpPrefetch();
+      }
+    })();
+  }
+}
+
 function prefetchChapter(book, index) {
   if (index < 0 || index >= book.chapters.length) return;
   const chapter = book.chapters[index];
   const key = `${CONTENT_CACHE_VER}|${chapter.url || `${book.bookUrl}#${index}`}`;
   if (cacheGet(key) || prefetching.has(key)) return;
   prefetching.add(key);
-  const timer = setTimeout(async () => {
-    try {
-      if (!cacheGet(key)) await loadChapterContent(book, index);
-    } catch {
-      /* 预取失败忽略 */
-    } finally {
-      prefetching.delete(key);
-    }
+  const timer = setTimeout(() => {
+    const set = prefetchTimers.get(book.bookUrl);
+    if (set) set.delete(timer);
+    prefetchQueue.push({ book, index, key, bookUrl: book.bookUrl });
+    pumpPrefetch();
   }, 400);
   if (timer.unref) timer.unref();
+  if (!prefetchTimers.has(book.bookUrl)) prefetchTimers.set(book.bookUrl, new Set());
+  prefetchTimers.get(book.bookUrl).add(timer);
 }
 
 function json(res, code, data) {
@@ -782,8 +820,11 @@ async function handleSearchSSE(req, res, params) {
   }
 
   let closed = false;
+  // P1-8：SSE 断开时中止在途抓取，避免 12–20 个 fetch 继续跑到超时才释放并发池
+  const abort = new AbortController();
   req.on('close', () => {
     closed = true;
+    try { abort.abort(); } catch { /* ignore */ }
   });
 
   if (academicInfo) send({ type: 'academic', hits: academicInfo.hits, total: academicInfo.total });
@@ -902,7 +943,7 @@ async function handleSearchSSE(req, res, params) {
       }
 
       try {
-        const booksRaw = await withTimeout(searchSource(source, key, 1), 15000, '搜索');
+        const booksRaw = await runWithSignal(abort.signal, () => withTimeout(searchSource(source, key, 1), 15000, '搜索'));
         const fromCache = booksRaw.fromCache === true;
         const books = rankSearchBooks(booksRaw, key);
         if (closed) return;
@@ -1564,9 +1605,52 @@ function checkTreToken(req, url) {
   return !!t && !!expected && t === expected;
 }
 
+/** P1-7：常量时间比较，避免 === 的短路时序泄漏令牌前缀 */
+function safeEqualText(a, b) {
+  const x = Buffer.from(String(a || ''), 'utf8');
+  const y = Buffer.from(String(b || ''), 'utf8');
+  if (!x.length || x.length !== y.length) return false;
+  return crypto.timingSafeEqual(x, y);
+}
+
 function checkApiToken(req, url) {
+  // Header 优先；?token= 作为旧客户端过渡兼容保留（后续版本可移除）
   const t = req.headers['x-api-token'] || url.searchParams.get('token');
-  return !!t && t === apiToken();
+  return safeEqualText(t, apiToken());
+}
+
+// P1-7：登录失败按 IP 退避，挡住暴力猜令牌
+const LOGIN_MAX_FAILS = Number(process.env.LEGADO_LOGIN_MAX_FAILS || 5);
+const LOGIN_BLOCK_MS = Number(process.env.LEGADO_LOGIN_BLOCK_MS || 300000);
+const loginFails = new Map();
+function clientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+function loginBlockedFor(ip) {
+  const rec = loginFails.get(ip);
+  if (!rec || !rec.blockedUntil) return 0;
+  const left = rec.blockedUntil - Date.now();
+  if (left <= 0) {
+    loginFails.delete(ip);
+    return 0;
+  }
+  return Math.ceil(left / 1000);
+}
+function noteLoginFail(ip) {
+  const rec = loginFails.get(ip) || { count: 0 };
+  rec.count += 1;
+  if (rec.count >= LOGIN_MAX_FAILS) {
+    rec.count = 0;
+    rec.blockedUntil = Date.now() + LOGIN_BLOCK_MS;
+  }
+  loginFails.set(ip, rec);
+  if (loginFails.size > 2000) {
+    const now = Date.now();
+    for (const [k, v] of loginFails) {
+      if (!v.blockedUntil || v.blockedUntil < now) loginFails.delete(k);
+    }
+  }
 }
 
 /* ---------------- 应用内更新 ---------------- */
@@ -2024,7 +2108,7 @@ async function refreshToc(book) {
   // 目录优先走软总线：只要有手机在线就先让它解析（手机能过反爬/登录态），
   // 拿不到（无设备、源不在手机上、超时）再回落到本机解析
   let phoneChapters = null;
-  if (book.viaPhone || busAvailable()) {
+  if (!tocLocalOnly.has(book.bookUrl) && (book.viaPhone || busAvailable())) {
     const cachedToc = readPhoneCache(book.bookUrl, 0, 'toc');
     if (cachedToc && Array.isArray(cachedToc.chapters) && cachedToc.chapters.length) {
       book.chapters = cachedToc.chapters;
@@ -2060,10 +2144,12 @@ async function refreshToc(book) {
   // 专用源规则坏了就按候选顺序换下一个，不要一本书失败就整本 502。
   const candidates = resolveSourceCandidates(book, source);
   let lastErr = null;
+  let pythonTocTooShort = false;
+  let pythonTocList = null;
 
   if (effectiveEngine() === 'python') {
     try {
-      const r = await pyengine.call('toc', { source, tocUrl: book.tocUrl || book.bookUrl, bookUrl: book.bookUrl });
+      const r = await pyengine.call('toc', { source, tocUrl: book.tocUrl || book.bookUrl, bookUrl: book.bookUrl }, 150000);
       if (r && Array.isArray(r.chapters) && r.chapters.length) {
         const raw = r.chapters.map((c, i) => ({
           index: i,
@@ -2073,10 +2159,17 @@ async function refreshToc(book) {
         const list = r.normalized === 'python'
           ? raw.map((c, i) => ({ ...c, index: i }))
           : await normalizeTocOffload(raw);
-        book.chapters = list;
-        book.totalChapterNum = list.length;
-        store.upsertBook(book);
-        return list;
+        // Python 引擎只抓第一页时目录会明显不全：源里配了 nextTocUrl 就更信任 JS 多页解析
+        const hasPagedRule = !!(source && source.ruleToc && source.ruleToc.nextTocUrl);
+        // 超过 120 章说明 Python 已经翻页成功，直接采用；否则再让 JS 多页解析兜底
+        if (list.length > 120 || (!hasPagedRule && (!tocLooksIncomplete(book, list) || (phoneChapters && phoneChapters.length > list.length)))) {
+          book.chapters = list;
+          book.totalChapterNum = list.length;
+          store.upsertBook(book);
+          return list;
+        }
+        pythonTocList = list;
+        pythonTocTooShort = true;
       }
     } catch {
       /* 回退到内置解析 */
@@ -2090,8 +2183,20 @@ async function refreshToc(book) {
       book.tocUrl = cleanBookUrl(book.tocUrl);
       let chapters = await getToc(cand, book);
       if (!chapters || !chapters.length) {
+        if (pythonTocList && pythonTocList.length) {
+          book.chapters = pythonTocList;
+          book.totalChapterNum = pythonTocList.length;
+          book.origin = cand.bookSourceUrl || book.origin;
+          book.originName = cand.bookSourceName || book.originName;
+          try { store.upsertBook(book); } catch { /* ignore */ }
+          return pythonTocList;
+        }
         lastErr = new Error('目录为空，可能书源规则不匹配或站点改版');
         continue;
+      }
+      if (pythonTocTooShort) {
+        // 已确认 Python 结果偏少，JS 多页结果优先（更完整才采用）
+        pythonTocTooShort = false;
       }
       // 本机目录页可能只抓到第一页；手机端目录更全时用手机的
       if (tocLooksIncomplete(book, chapters) && phoneChapters && phoneChapters.length > chapters.length) {
@@ -2472,9 +2577,14 @@ async function handleRefreshToc(book) {
 // /api/health 超时、SIGTERM 处理不到、最后被应用中心 kill -9，前端表现为一直转圈然后黑屏。
 // 现在：解析全部下放 parse worker（见 parsepool.js），这里再加一层整体超时 + 失败冷却，
 // 保证「一本坏书」最多拖慢自己，不会拖垮整个服务。
-const TOC_TIMEOUT_MS = Number(process.env.LEGADO_TOC_TIMEOUT_MS || 45000);
+const TOC_TIMEOUT_MS = Number(process.env.LEGADO_TOC_TIMEOUT_MS || 170000);
 const TOC_COOLDOWN_MS = Number(process.env.LEGADO_TOC_COOLDOWN_MS || 600000);
 const tocFailures = new Map();
+// P1-1：目录 SWR。缓存超过 6 小时先回旧目录，同时后台刷新并通过 SSE 通知前端。
+const TOC_SWR_MS = Number(process.env.LEGADO_TOC_SWR_MS || 6 * 60 * 60 * 1000);
+const tocRefreshing = new Set();
+// 诊断/测试用：?local=1 时跳过软总线手机解析，强制本机解析
+const tocLocalOnly = new Set();
 
 // 4.0.19：单章分段下发。
 // 背景：整本 txt 被 python 引擎压成一章时，一章能有 6~7 万段、40MB JSON（paragraphs + markdown 双份）。
@@ -2528,10 +2638,10 @@ function tocRetryAfter(bookUrl) {
 }
 
 /** 保证目录已就绪：不阻塞事件循环，超时即失败，失败的书进入冷却期 */
-async function ensureToc(book) {
+async function ensureToc(book, opts = {}) {
   const url = String((book && book.bookUrl) || '');
-  if (book && Array.isArray(book.chapters) && book.chapters.length) return book.chapters;
-  const fail = tocFailInfo(url);
+  if (!opts.force && book && Array.isArray(book.chapters) && book.chapters.length) return book.chapters;
+  const fail = opts.force ? null : tocFailInfo(url);
   if (fail) {
     const e = new Error(
       `目录上次解析失败（${fail.msg}），${Math.ceil(tocRetryAfter(url) / 60)} 分钟内不再自动重试`
@@ -2560,6 +2670,31 @@ async function ensureToc(book) {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** P1-1：目录后台刷新（SWR）。同一本书同时只跑一次，完成后落库并 SSE 通知前端 */
+function refreshTocInBackground(book, bookUrl) {
+  const key = String(bookUrl || (book && book.bookUrl) || '');
+  if (!key || tocRefreshing.has(key)) return;
+  tocRefreshing.add(key);
+  void (async () => {
+    try {
+      const chapters = await ensureToc(book, { force: true });
+      if (!Array.isArray(chapters) || !chapters.length) return;
+      const changed = !book.chapters || book.chapters.length !== chapters.length;
+      book.chapters = chapters;
+      book.totalChapterNum = chapters.length;
+      book.tocAt = Date.now();
+      try { store.upsertBook(book); } catch { /* ignore */ }
+      try { db.recordToc(key, book.origin || '', chapters); } catch { /* ignore */ }
+      events.broadcast({ type: 'toc', bookUrl: key, total: chapters.length, changed, tocAt: book.tocAt });
+      if (changed) logPush(`[legado-web] 目录后台刷新：${book.name || key} → ${chapters.length} 章`);
+    } catch (e) {
+      logPush(`[legado-web] 目录后台刷新失败：${key} ${String((e && e.message) || e)}`);
+    } finally {
+      tocRefreshing.delete(key);
+    }
+  })();
 }
 
 // ---------- 「阅读」APK 接入：把飞牛书库包装成 Legado 书源 ----------
@@ -3546,8 +3681,19 @@ async function route(req, res, url) {
     const body = await readJson(req);
     const file = body && body.file;
     if (!file || !fs.existsSync(file)) return json(res, 404, { error: '更新包不存在，请先下载' });
-    const safeFile = safeUserDir(file, [store.dataDir, path.join(store.dataDir, 'updates')]);
+    // 更新包只允许来自 <dataDir>/updates，且必须是 .fpk（realpath 前缀校验）
+    const updatesDir = path.join(store.dataDir, 'updates');
+    const safeFile = isInsideDir(file, updatesDir);
     if (!safeFile || !/\.fpk$/i.test(safeFile)) return json(res, 403, { error: '更新包路径不允许' });
+    // 默认关闭 sudo 自动安装（fork 场景避免提权面）；需要时显式设置 LEGADO_AUTO_UPDATE=1
+    if (process.env.LEGADO_AUTO_UPDATE !== '1') {
+      return json(res, 200, {
+        ok: false,
+        needManual: true,
+        file: safeFile,
+        message: '自动安装默认关闭，请在「应用中心 → 手动安装」选择 updates/ 下的 fpk；如确需自动安装，设置 LEGADO_AUTO_UPDATE=1 并授权 appcenter-cli',
+      });
+    }
 
     // 是否授予了免密执行 appcenter-cli 的权限（tools/enable-update-permission.sh）
     const CLI = '/usr/local/bin/appcenter-cli';
@@ -3655,6 +3801,7 @@ async function route(req, res, url) {
 
   if (p === '/api/m/content' && method === 'GET') {
     const book = store.findBook(searchParams.get('url'));
+    if (book && book.bookUrl) prefetchCancel(book.bookUrl);
     if (!book) return json(res, 404, { error: '书籍不在书架中' });
     const index = Number(searchParams.get('index') || 0);
     if (!book.chapters || !book.chapters.length) {
@@ -3700,7 +3847,13 @@ async function route(req, res, url) {
     book.durChapterPos = Number(body.pos) || 0;
     book.durChapterTitle = body.title || (book.chapters && book.chapters[book.durChapterIndex] ? book.chapters[book.durChapterIndex].title : '');
     book.durChapterTime = Date.now();
-    store.upsertBook(book);
+    // P1-9：进度只落 progress.json，不再整份重写 books.json
+    store.saveProgress(book.bookUrl, {
+      durChapterIndex: book.durChapterIndex,
+      durChapterPos: book.durChapterPos,
+      durChapterTitle: book.durChapterTitle,
+      durChapterTime: book.durChapterTime,
+    });
     events.broadcast({ type: 'progress', bookUrl: book.bookUrl, index: book.durChapterIndex, title: book.durChapterTitle, via: 'app' });
     return json(res, 200, { ok: true });
   }
@@ -4647,7 +4800,13 @@ function removeOldCover(oldUrl, newUrl) {
       book.durChapterPos = Number(item.pos) || 0;
       book.durChapterTitle = item.title || book.durChapterTitle || '';
       book.durChapterTime = Number(item.time) || Date.now();
-      store.upsertBook(book);
+      // P1-9：批量回传也只落 progress.json
+      store.saveProgress(book.bookUrl, {
+        durChapterIndex: book.durChapterIndex,
+        durChapterPos: book.durChapterPos,
+        durChapterTitle: book.durChapterTitle,
+        durChapterTime: book.durChapterTime,
+      });
       events.broadcast({ type: 'progress', bookUrl: book.bookUrl, index: book.durChapterIndex, title: book.durChapterTitle, via: 'app' });
       updated++;
     }
@@ -5221,6 +5380,36 @@ function removeOldCover(oldUrl, newUrl) {
   }
 
   // 缓存目录去重：把「书名 (2)(3)…」合并回一本
+  // P2-6：清除本书正文缓存（磁盘 14 天 TTL + 内存条目缓存）
+  if (p === '/api/cache/book' && method === 'POST') {
+    const body = await readJson(req);
+    const book = store.findBook(String((body && body.url) || ''));
+    if (!book) return json(res, 404, { error: '书籍不在书架' });
+    const chapters = Array.isArray(book.chapters) ? book.chapters : [];
+    let cleared = 0;
+    for (const ch of chapters) {
+      if (!ch || !ch.url) continue;
+      const key = `${CONTENT_CACHE_VER}|${ch.url || `${book.bookUrl}#${chapters.indexOf(ch)}`}`;
+      try {
+        diskCache.del(key);
+        cleared++;
+      } catch {
+        /* ignore */
+      }
+      try {
+        contentCache.delete(key);
+      } catch {
+        /* ignore */
+      }
+    }
+    return json(res, 200, {
+      ok: true,
+      cleared,
+      total: chapters.length,
+      ttlDays: Number(process.env.LEGADO_CACHE_DAYS || 14),
+    });
+  }
+
   if (p === '/api/cache/dedupe' && method === 'POST') {
     const root = path.join(store.config.downloadDir || path.join(store.dataDir, 'downloads'), 'cache');
     const r = await dedupeCache(root);
@@ -5535,7 +5724,13 @@ function removeOldCover(oldUrl, newUrl) {
     book.durChapterPos = Number(body.pos) || 0;
     book.durChapterTitle = body.title || book.chapters?.[book.durChapterIndex]?.title || '';
     book.durChapterTime = Date.now();
-    store.upsertBook(book);
+    // P1-9：Web 端翻章同样只写 progress.json
+    store.saveProgress(book.bookUrl, {
+      durChapterIndex: book.durChapterIndex,
+      durChapterPos: book.durChapterPos,
+      durChapterTitle: book.durChapterTitle,
+      durChapterTime: book.durChapterTime,
+    });
     return json(res, 200, { ok: true });
   }
 
@@ -5548,7 +5743,13 @@ function removeOldCover(oldUrl, newUrl) {
     if (shelfBookToc && shelfBookToc.localEbook && shelfBookToc.contentSource !== 'source') {
       const data = ebookRender.toc(store.dataDir, shelfBookToc.localEbook.sha1);
       if (data) {
-        return json(res, 200, { ...data, localEbook: shelfBookToc.localEbook, contentSource: 'local' });
+        let tocAt = Number(shelfBookToc.tocAt) || 0;
+        if (!tocAt) {
+          tocAt = Date.now();
+          shelfBookToc.tocAt = tocAt;
+          try { store.upsertBook(shelfBookToc); } catch { /* ignore */ }
+        }
+        return json(res, 200, { ...data, tocAt, localEbook: shelfBookToc.localEbook, contentSource: 'local' });
       }
     }
 
@@ -5557,16 +5758,41 @@ function removeOldCover(oldUrl, newUrl) {
     if (ebookSha) {
       const data = ebookRender.toc(store.dataDir, ebookSha);
       if (!data) return json(res, 404, { error: '电子书未解析完成' });
-      return json(res, 200, { ...data, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '' });
+      const eb = store.findBook(bookUrl);
+      let tocAt = eb && Number(eb.tocAt) ? Number(eb.tocAt) : 0;
+      if (!tocAt) {
+        tocAt = Date.now();
+        if (eb) { eb.tocAt = tocAt; try { store.upsertBook(eb); } catch { /* ignore */ } }
+      }
+      return json(res, 200, { ...data, tocAt, markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '' });
     }
     const book = resolveShelfBook(bookUrl);
     if (!book) return json(res, 404, { error: '书籍不存在' });
     const force = searchParams.get('refresh') === '1';
-    if (!force && book.chapters && book.chapters.length) return json(res, 200, { chapters: book.chapters });
+    if (searchParams.get('local') === '1') {
+      tocLocalOnly.add(bookUrl);
+      try { setTimeout(() => tocLocalOnly.delete(bookUrl), 120000).unref(); } catch { /* ignore */ }
+    }
+    if (!force && book.chapters && book.chapters.length) {
+      // P1-1：SWR。有缓存就先回，超过 TOC_SWR_MS 才在后台刷新，前端不用等
+      const tocAt = Number(book.tocAt || 0);
+      if (!tocAt) {
+        book.tocAt = Date.now();
+        try { store.upsertBook(book); } catch { /* ignore */ }
+        return json(res, 200, { chapters: book.chapters, tocAt: book.tocAt });
+      }
+      if (Date.now() - tocAt < TOC_SWR_MS) return json(res, 200, { chapters: book.chapters, tocAt });
+      refreshTocInBackground(book, bookUrl);
+      return json(res, 200, { chapters: book.chapters, tocAt, stale: true });
+    }
     try {
-      const chapters = await ensureToc(book);
+      const chapters = await ensureToc(book, force ? { force: true } : undefined);
+      book.chapters = chapters;
+      book.totalChapterNum = chapters.length;
+      book.tocAt = Date.now();
+      try { store.upsertBook(book); } catch { /* ignore */ }
       try { db.recordToc(bookUrl, book.origin || '', chapters); } catch { /* ignore */ }
-      return json(res, 200, { chapters, via: book.tocVia || 'local' });
+      return json(res, 200, { chapters, via: book.tocVia || 'local', tocAt: book.tocAt });
     } catch (e) {
       const busy = e && (e.code === 'TOC_COOLDOWN' || e.code === 'TOC_TIMEOUT');
       return json(res, busy ? 409 : 502, {
@@ -5589,6 +5815,7 @@ function removeOldCover(oldUrl, newUrl) {
     const p0 = Math.max(0, Number(p0Raw || 0) || 0);
     const pn = Math.max(1, Number(pnRaw || CONTENT_CHUNK_PARAS) || CONTENT_CHUNK_PARAS);
     const sendContent = (payload) => json(res, 200, sliceContentPayload(payload, { p0, pn, chunked }));
+    if (bookUrl) prefetchCancel(bookUrl); // 翻页/切书时取消上一轮待执行预取
     if (pageMode) {
       const shaP = ebookRender.parseUrl(bookUrl) || (store.findBook(bookUrl) && store.findBook(bookUrl).localEbook && store.findBook(bookUrl).localEbook.sha1) || '';
       const count = shaP ? ebookPages.pageCount(store.dataDir, shaP) : 0;
@@ -5698,7 +5925,21 @@ function removeOldCover(oldUrl, newUrl) {
         });
       }
     }
-    if (!book.chapters[index]) return json(res, 404, { error: '章节不存在' });
+    if (!book.chapters[index]) {
+      // P1-1：连载书新增章节时，正文请求越界就同步刷新一次目录再判断
+      if (index >= (book.chapters || []).length) {
+        try {
+          const chapters = await ensureToc(book, { force: true });
+          if (Array.isArray(chapters) && chapters.length) {
+            book.chapters = chapters;
+            book.totalChapterNum = chapters.length;
+            book.tocAt = Date.now();
+            try { store.upsertBook(book); } catch { /* ignore */ }
+          }
+        } catch { /* 刷新失败按缺章处理 */ }
+      }
+      if (!book.chapters[index]) return json(res, 404, { error: '章节不存在' });
+    }
     let result;
     try {
       result = await loadChapterContent(book, index);
@@ -6626,9 +6867,16 @@ function mergeFeedIntoBook(feed) {
   // 扫码接入：返回 App 可解析的接入信息（地址 + 令牌 + 能力）
   // Web 登录：用访问令牌换 HttpOnly cookie（广域网模式必须）
   if (p === '/api/login' && method === 'POST') {
+    const ip = clientIp(req);
+    const wait = loginBlockedFor(ip);
+    if (wait) return json(res, 429, { ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, retryAfter: wait });
     const body = await readJson(req).catch(() => ({}));
     const token = String((body && body.token) || '').trim();
-    if (!token || token !== apiToken()) return json(res, 401, { ok: false, error: '访问令牌不正确' });
+    if (!token || !safeEqualText(token, apiToken())) {
+      noteLoginFail(ip);
+      return json(res, 401, { ok: false, error: '访问令牌不正确' });
+    }
+    loginFails.delete(ip);
     const secure = /^https:/i.test(String(req.headers.origin || '')) || String(req.headers['x-forwarded-proto'] || '').includes('https');
     res.setHeader('Set-Cookie', `fr_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure ? '; Secure' : ''}`);
     return json(res, 200, { ok: true, mode: String(store.config.accessMode || 'lan') });

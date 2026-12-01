@@ -80,16 +80,30 @@ def do_search(payload):
 
 
 def do_toc(payload):
-    """目录：支持分页（规则里有 nextTocUrl，或页面有「下一页」链接）"""
+    """目录：支持分页（规则 nextTocUrl、页面「下一页」，以及 index_N/page_N 目录链接展开）"""
     engine = engine_for(payload["source"])
+    # 同一页只抓一次：chapters/nextTocUrl/下一页/分页链接共用（否则 20+ 页会超 30 秒）
+    _fetch_orig = engine._fetch
+    _fetch_cache = {}
+
+    def _fetch_cached(u):
+        if u not in _fetch_cache:
+            _fetch_cache[u] = _fetch_orig(u)
+        return _fetch_cache[u]
+
+    engine._fetch = _fetch_cached
     start = payload.get("tocUrl") or payload.get("bookUrl")
     chapters = []
     seen_urls = set()
     visited = set()
-    url = start
+    pending = [start]
     pages = 0
+    page_re = __import__("re").compile(r"(?:^|/)(?:index|page)_\d+\.html?$", __import__("re").I)
 
-    while url and pages < 40 and url not in visited:
+    while pending and pages < 45:
+        url = pending.pop(0)
+        if not url or url in visited:
+            continue
         visited.add(url)
         pages += 1
         try:
@@ -101,33 +115,66 @@ def do_toc(payload):
             seen_urls.add(c["url"])
         chapters.extend(fresh)
         if not fresh and pages > 1:
-            break
+            continue
 
-        # 下一页：优先用规则，其次页面上的「下一页」链接
-        nxt = ""
+        # 1) 规则 nextTocUrl（选择器 + @js 组合时退化为选择器部分）
         try:
             rule_str = engine._rule("ruleToc", "nextTocUrl")
             if rule_str:
                 text = engine._fetch(url)
                 rule = engine._new_rule(text, url)
                 nxt = engine._absolutize(rule.get_string(rule_str, is_url=True) or "")
+                if not nxt and "@js:" in rule_str:
+                    selector = rule_str.split("@js:")[0].strip()
+                    if selector:
+                        nxt = engine._absolutize(rule.get_string(selector, is_url=True) or "")
+                if nxt and nxt not in visited and nxt not in pending:
+                    pending.append(nxt)
         except Exception:
-            nxt = ""
-        if not nxt:
+            pass
+
+        # 2) 页面上的「下一页」链接
+        try:
+            text = engine._fetch(url)
+            rule = engine._new_rule(text, url)
+            for a in rule.get_elements("tag.a"):
+                label = (rule.get_string("text", m_content=a) or "").strip()
+                if label in ("下一页", "下页", "下一頁", "next", "›", "»", "下一页»"):
+                    nxt = engine._absolutize(rule.get_string("href", m_content=a) or "")
+                    if nxt and nxt not in visited and nxt not in pending:
+                        pending.append(nxt)
+                        break
+        except Exception:
+            pass
+
+        # 3) 通用目录分页链接 index_N.html / page_N.html
+        try:
+            text = engine._fetch(url)
+            rule = engine._new_rule(text, url)
+            added = 0
+            for a in rule.get_elements("tag.a"):
+                href = rule.get_string("href", m_content=a) or ""
+                if not href or not page_re.search(href):
+                    continue
+                nxt = engine._absolutize(href)
+                if nxt and nxt not in visited and nxt not in pending:
+                    pending.append(nxt)
+                    added += 1
+                if added >= 40:
+                    break
+        except Exception:
+            pass
+
+        # 分页链接一次抓回（8 路并发），后续章节解析直接命中 _fetch_cache
+        todo = [u for u in pending if u not in _fetch_cache]
+        if len(todo) > 1:
             try:
-                text = engine._fetch(url)
-                rule = engine._new_rule(text, url)
-                for a in rule.get_elements("tag.a"):
-                    label = (rule.get_string("text", m_content=a) or "").strip()
-                    if label in ("下一页", "下页", "下一頁", "next", "›", "»", "下一页»"):
-                        nxt = engine._absolutize(rule.get_string("href", m_content=a) or "")
-                        if nxt:
-                            break
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=8) as ex:
+                    for u, text in zip(todo, ex.map(_fetch_orig, todo)):
+                        _fetch_cache[u] = text
             except Exception:
-                nxt = ""
-        if not nxt or nxt in visited:
-            break
-        url = nxt
+                pass
 
     return {"chapters": chapters, "pages": pages}
 

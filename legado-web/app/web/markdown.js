@@ -15,13 +15,19 @@
 
   function safeUrl(u) {
     const raw = String(u || '').trim();
+    // P2-4：协议相对地址 //host 会继承页面协议直连外站，先拒掉
+    if (raw.startsWith('//')) return '';
     if (/^https?:\/\//i.test(raw) || raw.startsWith('/') || raw.startsWith('./') || raw.startsWith('#')) return raw;
     if (!raw) return '';
     return '';
   }
   function fixSrc(u) {
     const s = safeUrl(u);
-    return s.startsWith('/api/') ? '.' + s : s;
+    if (!s) return '';
+    if (s.startsWith('/api/')) return '.' + s;
+    // P2-3：Markdown 内的外链图片同样走 /api/image 代理
+    if (/^https?:\/\//i.test(s)) return './api/image?url=' + encodeURIComponent(s);
+    return s;
   }
 
   function inline(text) {

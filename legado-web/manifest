@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.0.20
+version=4.0.21
 display_name=阅读
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=封面接口加固：coverVer 安全整数归一；JSON 8MB 上限（413）；按魔数只收 png/jpeg/webp/gif；书不在书架不落盘；只删本书旧封面；封面响应 nosniff；/api/m/sync 的 coverUrl 绝对化（基于 4.0.19）
+changelog=P0 安全加固：更新包白名单、自动安装默认关闭、SSRF 全链路校验、请求池拆分、预取限流；阅读体验 P1/P2：TOC SWR、段落级进度、失败章重试、目录分页/懒加载、observer 释放、PDF 轮询统一、键盘翻页、清本书缓存；抓取链路：curl 优先、cookie 复用、charset 解码、java.post/head/connect、书源 header 兼容；TOC 多页抓取与电子书 tocAt；登录限流、SSE 断连中止、进度旁路写
