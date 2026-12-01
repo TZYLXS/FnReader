@@ -67,3 +67,113 @@
 - 上传令牌独立：`/api/config` 不再返回 `uploadToken`，改用已鉴权的 `GET /api/secrets`；令牌会轮换
 - 本地书上报可带 `localFile:true`、`fileName`、`x-device-id`；服务端回传 `addedBy` 与 `skippedDeleted`
 - 访问模式可在 设置 → 手机接入 切换 lan/wan；CORS 只对同源放行
+- md 上传完整说明见 §六（4.0.x 新增，替代 .nb）
+
+## 六、md 上传功能（4.0.x 新增，替代 .nb）
+
+### 6.1 为什么改成 md
+
+- 服务端阅读器默认 Markdown 排版；直接上传整本 md 可跳过 `.nb` 转换，入库更快
+- 服务端支持按目录绑定：`bookUrl + tocHash` 校验通过后，作为该书的本地正文；缺章自动回源
+- `.nb` 仍兼容（服务端 `nb.js` 会转 md），但新客户端建议只发 md
+
+### 6.2 前置条件
+
+| 项目 | 说明 |
+| --- | --- |
+| 上传令牌 | `GET /api/secrets`（带 `X-Api-Token`）取 `uploadToken`，或用户在设置里填写 |
+| 目录哈希 | `tocHash = sha1(chapters.map(c => c.url || c.title).join('|')).slice(0,16)` |
+| md 结构 | 第一行 `# 书名`；每章 `## 章名`；正文空行分段 |
+| 大小限制 | 服务端 `uploadMaxMB`（默认 1024 MB），裸 body 上传，不支持 multipart |
+
+### 6.3 请求
+
+```http
+POST /api/m/ebook/upload?name=<书名>.md&token=<uploadToken>
+X-Upload-Token: <uploadToken>
+Content-Type: text/markdown
+
+<整本 Markdown>
+```
+
+按目录绑定（推荐）：
+
+```http
+POST /api/m/ebook/upload?name=<书名>.md&token=<uploadToken>
+  &bookUrl=<源书bookUrl>
+  &sourceUrl=<书源URL>
+  &tocHash=<16位>
+  &taskId=<任务ID>
+  &complete=1
+```
+
+参数：
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `name` | 是 | 文件名，`.md`/`.markdown` |
+| `bookUrl` | 否 | 源书地址；存在时绑定到书架该书 |
+| `tocHash` | 有 `bookUrl` 时必填 | 目录快照哈希；缺失 400，不一致 409 |
+| `sourceUrl` | 否 | 书源地址，仅记录 |
+| `taskId` | 否 | 服务端下发任务 id，仅记录 |
+| `complete` | 否 | `1` 整本（默认）；`0` 部分上传（第 0 章起连续前缀） |
+
+示例（curl）：
+
+```bash
+curl -X POST "http://10.5.4.70:1122/api/m/ebook/upload?name=%E8%9B%8A%E7%9C%9F%E4%BA%BA.md&token=$UT&bookUrl=$BOOK&tocHash=$TH&complete=1" \
+  -H "X-Upload-Token: $UT" \
+  -H "Content-Type: text/markdown" \
+  --data-binary @蛊真人.md
+```
+
+### 6.4 响应
+
+绑定成功：
+
+```json
+{"ok":true,"name":"蛊真人.md","format":"md","size":23201597,
+ "sha1":"fcaafde3...","status":"complete",
+ "bind":{"bound":true,"bookUrl":"http://...","sha1":"fcaafde3...","tocHash":"35b451fa..."}}
+```
+
+同名同 size 重传：
+
+```json
+{"ok":true,"duplicate":true,"sha1":"fcaafde3...","status":"complete"}
+```
+
+部分上传但已有完整版：
+
+```json
+{"ok":true,"skipped":true,"reason":"complete-exists","sha1":"<完整版sha1>",
+ "bind":{"bound":true,"reason":"complete-exists","sha1":"<完整版sha1>"}}
+```
+
+错误：
+
+| 状态 | code | 含义 | 客户端处理 |
+| --- | --- | --- | --- |
+| 400 | `tocHash-required` | 带 bookUrl 未带 tocHash | 补算 tocHash 后重传 |
+| 409 | `toc-mismatch` | 目录不一致 | 不重试；记录 `currentTocHash`，等下次 TOC 任务 |
+| 400 | `format` | 扩展名不支持 | 只传 `.md/.markdown` |
+| 401 | `upload-token` | 上传令牌无效/已轮换 | 重新 `GET /api/secrets` |
+| 413 | `too-large` | 超过 uploadMaxMB | 拆分或调大配置 |
+
+### 6.5 客户端流程建议
+
+1. 领到 TOC / 阅读目录后，按 `chapters` 计算 `tocHash`
+2. 将正文拼成 md：`# 书名` + 每章 `## 章名` + 空行分段
+3. 上传时带 `bookUrl/tocHash/taskId`；整本传 `complete=1`
+4. `bind.bound=true` → 服务端已把该书正文切到本地 md，阅读更快、缺章回源
+5. `complete-exists` → 已有完整版，停止部分上传
+6. `toc-mismatch` → 不要循环重试，等目录刷新后再传
+7. 上传令牌失效 → `GET /api/secrets` 刷新后重试一次
+
+### 6.6 注意事项
+
+- 部分上传只接受从第 0 章开始的连续前缀；服务端不会覆盖已有完整版
+- 同名不同 size 会覆盖；不再生成「书名 (2).md」
+- 服务端不再限制 3000 章（`ebookMaxChapters` 默认 0 不限）
+- 上传令牌与访问令牌分离，不要把 apiToken 当 uploadToken 用
+- 日志里不要打印完整 token
