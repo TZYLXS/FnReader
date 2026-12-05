@@ -243,7 +243,7 @@ GET /api/toc?url=<bookUrl>[&refresh=1][&local=1]
 - TRE 分片 `/api/m/ebook/part` 额外接受 TRE 自定义令牌
 - 所有接口默认 JSON；`/api/search`、`/api/events` 是 SSE
 
-## 鉴权与安全头（4.0.25）
+## 鉴权与安全头（4.0.27）
 
 - 推荐统一使用 `X-Api-Token` 请求头；`?token=` 仅对 `/api/m/*` 旧客户端保留
 - 静态页面响应带 `Content-Security-Policy: frame-ancestors 'self'`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`

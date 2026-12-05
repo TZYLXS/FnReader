@@ -1370,7 +1370,7 @@ POST /api/connect/pair
 - `local=1`：跳过软总线手机解析（诊断）
 - 本地电子书 `ebook://` 也返回 `tocAt`
 
-### 20.y 加书即预热目录（4.0.24）
+### 20.y 加书即预热目录（4.0.27）
 
 `POST /api/m/books`、`POST /api/books`、`POST /api/m/progress/batch` 新建书时，服务端会自动发起一次目录解析：
 
