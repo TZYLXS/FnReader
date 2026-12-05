@@ -24,7 +24,7 @@ jobs:
 
       - name: Download fnpack
         run: |
-          curl -fsSL -o fnpack https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64
+          curl -fsSL -o fnpack https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
           chmod +x fnpack
           sudo mv fnpack /usr/local/bin/fnpack
           fnpack --help | head -3
@@ -40,6 +40,8 @@ jobs:
           ls -lh legado-web/app/server/runtime/node/bin/node
 
       - name: Build fpk
+        env:
+          FNREADER_ALLOW_UNSIGNED: "1"
         run: bash tools/build-fpk.sh
 
       - name: Show result
