@@ -378,3 +378,5 @@ install_dep_apps = nodejs_v26>26.0
 - `cmd/main` 优先使用内置 runtime；Node 22 启动加 `--experimental-sqlite`（SQLite 记录）
 - 构建脚本 `tools/build-fpk.sh` / `build-debug.sh` 负责 stage runtime 与 `libatomic.so.1`
 - FPK 体积约 57 MB；CI `build-fpk.yml` 先下载 Node 运行时再打包
+
+> 发布包签名（fnpack 证书、APK keystore、Git 签名）见 [签名与发布.md](./签名与发布.md)。
