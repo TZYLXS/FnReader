@@ -1,10 +1,5 @@
-node_modules/
-build/
-data/
-*.log
-.DS_Store
-Thumbs.db
-legado-web/app/server/server.bundle.js
-test/tmp-data*/
-dist/legado-web.fpk
-legado-web/app/server/parse-worker.bundle.js
+build-tools/developer.key
+build-tools/*.key
+dist/*.fpk
+build/fnos-legado/
+debug/legado-web-debug/

@@ -103,14 +103,28 @@ for f in manifest config/privilege config/resource ICON.PNG ICON_256.PNG app/ui/
 done
 du -sh "$OUT"
 
-echo "==> 4/4 fnpack build"
+echo "==> 4/4 fnpack build（签名）"
 cd "$OUT"
-if command -v fnpack >/dev/null 2>&1; then
-  fnpack build
-elif [ -x "$BASE/build-tools/fnpack.exe" ]; then
-  "$BASE/build-tools/fnpack.exe" build
-else
-  echo "找不到 fnpack（CI 会自动下载，本地请放到 build-tools/fnpack.exe）"; exit 1
+FNPACK=""
+if [ -x "$BASE/build-tools/fnpack-1.3.3.exe" ]; then FNPACK="$BASE/build-tools/fnpack-1.3.4.exe"
+[ -x "$FNPACK" ] || FNPACK="$BASE/build-tools/fnpack-1.3.3.exe"
+elif command -v fnpack >/dev/null 2>&1; then FNPACK="fnpack"
+elif [ -x "$BASE/build-tools/fnpack.exe" ]; then FNPACK="$BASE/build-tools/fnpack.exe"
+else echo "找不到 fnpack（本地请放到 build-tools/fnpack-1.3.3.exe）"; exit 1; fi
+if ! "$FNPACK" cert status >/dev/null 2>&1 && [ -f "$BASE/build-tools/developer.key" ] && [ -f "$BASE/build-tools/developer.crt" ]; then
+  echo "检测到 developer.key / developer.crt，自动导入签名证书…"
+  "$FNPACK" cert import -key "$BASE/build-tools/developer.key" -crt "$BASE/build-tools/developer.crt" >/dev/null 2>&1 || true
 fi
+if "$FNPACK" cert status >/dev/null 2>&1; then
+  echo "签名证书已配置"
+else
+  echo "未导入签名证书。请先执行："
+  echo "  $FNPACK cert import -key ./developer.key -crt ./developer.crt"
+  if [ "${FNREADER_ALLOW_UNSIGNED:-0}" != "1" ]; then
+    echo "正式版默认拒绝未签名打包；仅本地调试可设 FNREADER_ALLOW_UNSIGNED=1"; exit 1
+  fi
+  echo "FNREADER_ALLOW_UNSIGNED=1，继续未签名打包（不用于发布）"
+fi
+"$FNPACK" build
 mv -f "$(basename "$SRC").fpk" "$DIST/legado-web.fpk" 2>/dev/null || mv -f *.fpk "$DIST/legado-web.fpk"
 ls -lh "$DIST"
