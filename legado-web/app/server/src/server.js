@@ -66,6 +66,7 @@ const builtin = require('./builtin');
 const { mergeSources, pullSince } = require('./sourcesync');
 const events = require('./events');
 const remote = require('./remote');
+const busHttp = require('./bus-http');
 
 // 订阅条目正文的内存缓存（按条目链接）
 const chapterCache = new Map();
@@ -623,6 +624,9 @@ function serveStatic(req, res, pathname, retried = false) {
       ETag: etag,
       'Cache-Control': cachePolicy(ext),
       Vary: 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'same-origin',
+      'Content-Security-Policy': "frame-ancestors 'self'",
     };
     if (useGzip) headers['Content-Encoding'] = 'gzip';
     res.writeHead(200, headers);
@@ -1614,9 +1618,13 @@ function safeEqualText(a, b) {
 }
 
 function checkApiToken(req, url) {
-  // Header 优先；?token= 作为旧客户端过渡兼容保留（后续版本可移除）
-  const t = req.headers['x-api-token'] || url.searchParams.get('token');
-  return safeEqualText(t, apiToken());
+  // 只收 Header；?token= 仅对 /api/m/* 旧客户端过渡保留，避免令牌进代理日志/Referer
+  const h = req.headers['x-api-token'];
+  if (h) return safeEqualText(h, apiToken());
+  const q = url.searchParams.get('token');
+  if (!q) return false;
+  const path = String(url.pathname || '');
+  return path.startsWith('/api/m/') && safeEqualText(q, apiToken());
 }
 
 // P1-7：登录失败按 IP 退避，挡住暴力猜令牌
@@ -3631,6 +3639,8 @@ function buildLegadoBookSource(base, token) {
 async function route(req, res, url) {
   const { pathname, searchParams } = url;
   const method = req.method.toUpperCase();
+  // 软总线 HTTP 已解绑到 bus-http.js
+  if (await busHttp.handle(req, res, url)) return;
   // 记录网关挂载前缀，生成返回给「阅读」APK 的绝对地址时要用
   const MOUNT_PREFIX = pathname.startsWith(`/app/${APPNAME}`) ? `/app/${APPNAME}` : '';
 
@@ -5590,51 +5600,6 @@ function removeOldCover(oldUrl, newUrl) {
   }
 
   // 手机端领任务（长轮询：没有任务就等一会儿再返回）
-  if (p === '/api/m/remote/pending' && method === 'GET') {
-    // 设备报到：id/name/model 由 App 带上来；2.6.19 起再带能力上报（cores / mem / inflight / supports），
-    // 服务端据此给初值分并切分各类额度，不再让新设备一律从 50 分开始
-    remote.hello({
-      id: searchParams.get('id') || req.headers['x-device-id'] || '',
-      name: searchParams.get('name') || req.headers['x-device-name'] || '',
-      model: searchParams.get('model') || req.headers['x-device-model'] || '',
-      version: searchParams.get('ver') || '',
-      caps: {
-        cores: Number(searchParams.get('cores') || 0),
-        memMb: Number(searchParams.get('mem') || 0),
-        maxInflight: Number(searchParams.get('inflight') || 0),
-        supports: String(searchParams.get('supports') || '')
-          .split(',')
-          .map((x) => x.trim())
-          .filter(Boolean),
-      },
-    });
-    const deviceId = searchParams.get('id') || req.headers['x-device-id'] || '';
-    const wait = Math.min(30000, Number(searchParams.get('wait') || 10000));
-    const deadline = Date.now() + wait;
-    let list = remote.pending(Number(searchParams.get('limit') || 5), deviceId);
-    while (!list.length && Date.now() < deadline && !res.writableEnded) {
-      await new Promise((r) => setTimeout(r, 800));
-      list = remote.pending(5, deviceId);
-    }
-    return json(res, 200, {
-      jobs: list,
-      waitMs: wait,
-      serverTime: Date.now(),
-      debug: remote.isDebugDevice(deviceId, ''),
-    });
-  }
-
-  if (p === '/api/m/remote/result' && method === 'POST') {
-    const body = await readJson(req);
-    if (!body || !body.id) return json(res, 400, { error: '缺少任务 id' });
-    const devId = body.deviceId || req.headers['x-device-id'] || '';
-    const ok = remote.complete(body.id, body.ok !== false, body.data, body.error, devId);
-    if (ok === 'ignored') {
-      return json(res, 200, { ok: true, accepted: false, ignored: true, reason: '调试设备结果已忽略' });
-    }
-    return json(res, 200, { ok, accepted: ok });
-  }
-
   // 书源配置原文件（与 Legado 导出的数组格式一致，可直接导入）
   if (p === '/api/m/sources.json' && method === 'GET') {
     const list = store.sources.filter((s) => s.enabled !== false || searchParams.get('all') === '1');
@@ -7179,6 +7144,7 @@ function main() {
   }
 
   const tcp = http.createServer(server.listeners('request')[0]);
+  try { remote.init(store.dataDir); } catch (e) { console.error('[legado-web] 软总线状态加载失败:', e.message); }
   
 // 启动即整理一次书架：删掉墓碑里残留的、合并重复条目
 (async () => {
@@ -7219,6 +7185,7 @@ tcp.listen(PORT, '::', () => {
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
       console.log(`[legado-web] 收到 ${signal}，立即停止`);
+      try { remote.flush(); } catch { /* ignore */ }
       try { tcp.close(); } catch { /* ignore */ }
       process.exit(0);
     });

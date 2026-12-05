@@ -11,6 +11,8 @@
 //
 // 领任务即锁定（dispatchedTo），其它设备不会再领到同一任务；结果幂等。
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const weights = require('./busweights');
 
 const jobs = new Map(); // id -> job
@@ -18,12 +20,74 @@ const devices = new Map(); // id -> device（含隐藏性能分 score）
 const done = new Map(); // id -> {at, by, ok}  已完成后保留 5 分钟，用于幂等判断
 const recent = []; // 最近回传，排查用
 
+// 持久化：设备/任务/完成记录写入 <dataDir>/bus-state.json，重启不丢
+let stateFile = '';
+let saveTimer = null;
+const waiters = new Set(); // 长轮询等待者：有新任务/结果时立刻唤醒
+
+function notifyWaiters() {
+  for (const fn of [...waiters]) {
+    try { fn(); } catch { /* ignore */ }
+  }
+}
+
+function init(dir) {
+  stateFile = path.join(String(dir || ''), 'bus-state.json');
+  try {
+    const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const now = Date.now();
+    for (const d of raw.devices || []) {
+      if (d && d.id && now - (d.lastSeen || 0) < DEVICE_STALE_MS) devices.set(d.id, d);
+    }
+    for (const j of raw.jobs || []) {
+      if (!j || !j.id || (j.expireAt && j.expireAt <= now)) continue;
+      jobs.set(j.id, { ...j, resolve: null, timer: null });
+    }
+    for (const [id, rec] of raw.done || []) {
+      if (rec && now - (rec.at || 0) < DONE_TTL) done.set(id, rec);
+    }
+  } catch { /* 首次启动或文件损坏，忽略 */ }
+}
+
+function saveSoon() {
+  if (!stateFile || saveTimer) return;
+  saveTimer = setTimeout(() => { saveTimer = null; flush(); }, 400);
+  if (saveTimer.unref) saveTimer.unref();
+}
+
+function flush() {
+  if (!stateFile) return;
+  try {
+    const now = Date.now();
+    const data = {
+      savedAt: now,
+      devices: [...devices.values()].filter((d) => now - (d.lastSeen || 0) < DEVICE_STALE_MS).map((d) => {
+        const { inflight, lockedBy, lastResultAt, ...rest } = d;
+        return rest;
+      }),
+      jobs: [...jobs.values()].filter((j) => !j.expireAt || j.expireAt > now).map((j) => ({
+        id: j.id, type: j.type, taskClass: j.taskClass, payload: j.payload,
+        createdAt: j.createdAt, expireAt: j.expireAt, debug: !!j.debug,
+        dispatchedTo: j.dispatchedTo || '', dispatchedAt: j.dispatchedAt || 0,
+        waitMs: j.waitMs, timeoutMs: j.timeoutMs, attempts: j.attempts || 0,
+      })),
+      done: [...done.entries()].filter(([, r]) => now - (r.at || 0) < DONE_TTL),
+    };
+    const tmp = stateFile + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(data));
+    try { fs.chmodSync(tmp, 0o600); } catch { /* ignore */ }
+    fs.renameSync(tmp, stateFile);
+  } catch (e) {
+    console.log('[softbus] 状态持久化失败：' + (e.message || e));
+  }
+}
+
 const ONLINE_MS = 60000; // 60 秒内有心跳算在线
 const LOCK_MS = 30000; // 领任务后锁定 30 秒，超时可被其它设备重新领取
 const DONE_TTL = 300000; // 完成记录保留 5 分钟
 const WAIT_MS = 20000;
 const MAX_AGE = 120000;
-const DEVICE_STALE_MS = 24 * 3600 * 1000; // 24 小时没心跳的设备自动剔除，避免历史脏记录堆积
+const DEVICE_STALE_MS = 7 * 24 * 3600 * 1000; // 24 小时没心跳的设备自动剔除，避免历史脏记录堆积
 
 const { classOf } = weights;
 
@@ -42,6 +106,12 @@ function hello(info = {}) {
   const id = String(info.id || info.deviceId || '').trim() || 'unknown';
   const prev = devices.get(id) || { handled: 0, enabled: true };
   const stat = weights.newDevice(prev, info);
+  let issuedSecret = '';
+  let secret = prev.secret || '';
+  if (!secret) {
+    secret = crypto.randomBytes(24).toString('hex');
+    issuedSecret = secret;
+  }
   const dev = {
     id,
     name: String(info.name || prev.name || '未命名设备'),
@@ -52,10 +122,53 @@ function hello(info = {}) {
     counts: prev.counts || { toc: 0, search: 0, content: 0, other: 0 },
     enabled: prev.enabled !== false,
     debug: isDebugDevice(id, info.name || prev.name),
+    secret,
+    secretAt: prev.secretAt || Date.now(),
     ...stat,
   };
   devices.set(id, dev);
-  return dev;
+  saveSoon();
+  notifyWaiters();
+  return { dev, issuedSecret };
+}
+
+/** 校验设备密钥：已签发且超过宽限期的设备必须带匹配的 X-Device-Secret */
+function verifyDevice(id, secret = '') {
+  const dev = devices.get(String(id || ''));
+  if (!dev) return { ok: false, reason: 'unknown-device' };
+  if (!dev.secret) return { ok: true, legacy: true };
+  const provided = String(secret || '');
+  if (provided && safeEqual(provided, dev.secret)) return { ok: true };
+  const graceMs = Number(process.env.LEGADO_BUS_SECRET_GRACE_MS || 7 * 24 * 3600 * 1000);
+  if (Date.now() - Number(dev.secretAt || 0) < graceMs) return { ok: true, legacy: true, issued: false };
+  return { ok: false, reason: 'device-secret-required' };
+}
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
+}
+
+/** 事件驱动的长轮询：有任务立即返回，否则等到新任务/超时 */
+function waitForJobs(limit = 5, deviceId = '', timeoutMs = 10000) {
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+  return new Promise((resolve) => {
+    let timer = null;
+    const check = () => {
+      const list = pending(limit, deviceId);
+      if (list.length) doneWait(list);
+    };
+    const doneWait = (list) => {
+      waiters.delete(check);
+      if (timer) clearTimeout(timer);
+      resolve(list || []);
+    };
+    waiters.add(check);
+    timer = setTimeout(() => doneWait([]), Math.max(0, deadline - Date.now()));
+    if (timer.unref) timer.unref();
+    check();
+  });
 }
 
 function touch(id) {
@@ -80,7 +193,7 @@ function listDevices() {
   return [...devices.values()]
     .map((d) => {
       // 内部统计不对外；评分仍由服务端计算，但对设备列表可见
-      const { ok, fail, totalMs, samples, inflight, lockedBy, lastResultAt, caps, classes, ...pub } = d;
+      const { ok, fail, totalMs, samples, inflight, lockedBy, lastResultAt, caps, classes, secret, secretAt, ...pub } = d;
       return {
         ...pub,
         score: Math.round(Number(d.score) || 0),
@@ -95,6 +208,7 @@ function setEnabled(id, enabled) {
   const dev = devices.get(id);
   if (!dev) return false;
   dev.enabled = !!enabled;
+  saveSoon();
   return true;
 }
 
@@ -122,7 +236,9 @@ function purge() {
 function removeDevice(id) {
   const key = String(id || '');
   if (!key) return false;
-  return devices.delete(key);
+  const ok = devices.delete(key);
+  if (ok) saveSoon();
+  return ok;
 }
 
 function releaseJob(job) {
@@ -169,6 +285,8 @@ function create(type, payload, opts = {}) {
       attempts: 0,
     });
   });
+  saveSoon();
+  notifyWaiters();
   return { id, promise };
 }
 
@@ -185,6 +303,8 @@ function abandon(id) {
   clearTimeout(job.timer);
   jobs.delete(id);
   if (job.resolve) job.resolve({ ok: false, error: 'abandoned' });
+  saveSoon();
+  notifyWaiters();
   return true;
 }
 
@@ -325,7 +445,9 @@ function complete(id, ok, data, error, deviceId = '') {
   clearTimeout(job.timer);
   jobs.delete(id);
   done.set(id, { at: Date.now(), by: deviceId || '', ok: !!ok, type: job.type });
-  job.resolve(ok ? { ok: true, data } : { ok: false, error: error || 'failed' });
+  if (job.resolve) job.resolve(ok ? { ok: true, data } : { ok: false, error: error || 'failed' });
+  saveSoon();
+  notifyWaiters();
   return true;
 }
 
@@ -374,4 +496,5 @@ function stats() {
 module.exports = {
   request, create, abandon, pending, complete, stats, hello, touch, bumpHandled, debugSnapshot,
   listDevices, setEnabled, removeDevice, isDebugDevice, classOf,
+  init, flush, verifyDevice, waitForJobs, saveSoon,
 };

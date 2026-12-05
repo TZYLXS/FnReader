@@ -1,6 +1,6 @@
 appname=legado-web
-version=4.0.24
-display_name=阅读
+version=4.0.27
+display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
 platform=all
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=加书即预热目录：Web/APK/进度批量新增书自动触发 TOC（软总线优先），成功写 tocAt 并广播，失败 30s/90s/300s 退避重试
+changelog=软总线加固：状态持久化、deviceSecret 设备认证（7天迁移宽限）、事件驱动长轮询；总线 HTTP 解绑到 bus-http.js
