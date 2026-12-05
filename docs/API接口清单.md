@@ -1,7 +1,7 @@
 # FnReader 接口清单（按类别）
 
 > 适用版本：FnReader 4.0.21+
-> 默认「广域网模式」下，除 `⚪公共` 外所有 `/api/*` 都需要 `X-Api-Token`、`?token=` 或登录 cookie；
+> 默认「广域网模式」下，除 `⚪公共` 外所有 `/api/*` 都需要 `X-Api-Token`（推荐；`?token=` 仅 /api/m/* 旧客户端过渡）、`?token=` 或登录 cookie；
 > 「局域网模式」仅私网 IP 可免登录。图例：✅ 访问令牌/登录 · ⚪ 公开 · ⬆ 上传令牌 · 🔑 登录专用。
 
 ## 1. 认证与接入
@@ -242,3 +242,9 @@ GET /api/toc?url=<bookUrl>[&refresh=1][&local=1]
 - 上传接口用 `X-Upload-Token`，不是 `X-Api-Token`
 - TRE 分片 `/api/m/ebook/part` 额外接受 TRE 自定义令牌
 - 所有接口默认 JSON；`/api/search`、`/api/events` 是 SSE
+
+## 鉴权与安全头（4.0.25）
+
+- 推荐统一使用 `X-Api-Token` 请求头；`?token=` 仅对 `/api/m/*` 旧客户端保留
+- 静态页面响应带 `Content-Security-Policy: frame-ancestors 'self'`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`
+- 令牌不再出现在网页/配置接口的查询串里，避免代理日志与 Referer 泄漏
