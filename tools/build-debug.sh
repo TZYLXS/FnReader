@@ -87,14 +87,15 @@ rm -f ./*.fpk
 FNPACK="$BASE/build-tools/fnpack-1.3.4.exe"
 [ -x "$FNPACK" ] || FNPACK="$BASE/build-tools/fnpack-1.3.3.exe"
 [ -x "$FNPACK" ] || FNPACK="$BASE/build-tools/fnpack.exe"
-if ! "$FNPACK" cert status >/dev/null 2>&1 && [ -f "$BASE/build-tools/developer.key" ] && [ -f "$BASE/build-tools/developer.crt" ]; then
+if ! "$FNPACK" cert status 2>&1 | grep -qi "ready" && [ -f "$BASE/build-tools/developer.key" ] && [ -f "$BASE/build-tools/developer.crt" ]; then
   echo "检测到 developer.key / developer.crt，自动导入签名证书…"
   "$FNPACK" cert import -key "$BASE/build-tools/developer.key" -crt "$BASE/build-tools/developer.crt" >/dev/null 2>&1 || true
 fi
-if "$FNPACK" cert status >/dev/null 2>&1; then
+if "$FNPACK" cert status 2>&1 | grep -qi "ready"; then
   echo "使用已导入的开发者证书签名"
 else
   echo "警告：未导入签名证书，debug 包未签名（发布包必须签名）"
+  SIGN_ARG="--nosign"
 fi
-"$FNPACK" build >/dev/null
+"$FNPACK" build $SIGN_ARG >/dev/null
 ls -lh ./*.fpk
