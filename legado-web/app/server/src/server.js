@@ -2063,18 +2063,22 @@ function mergeTocChapters(local, remote) {
   const out = [];
   const seenUrl = new Set();
   const seenTitle = new Set();
+  const normUrl = (u) => String(u || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const normTitle = (t) => String(t || '').replace(/\s+/g, '').toLowerCase();
   const push = (c) => {
     const url = String(c.url || '');
     const title = String(c.title || '').trim();
     if (!title) return;
-    if (url && seenUrl.has(url)) return;
-    if (!url && seenTitle.has(title)) return;
-    if (url) seenUrl.add(url);
-    seenTitle.add(title);
+    const uk = url ? normUrl(url) : '';
+    const tk = normTitle(title);
+    if ((uk && seenUrl.has(uk)) || (tk && seenTitle.has(tk))) return;
+    if (uk) seenUrl.add(uk);
+    if (tk) seenTitle.add(tk);
     out.push({ index: out.length, title, url });
   };
-  for (const c of Array.isArray(local) ? local : []) push(c);
+  // 客户端回传的列表是“缓存+服务端+线上”合并后的完整顺序，按它排列，缺失的本地章追加
   for (const c of Array.isArray(remote) ? remote : []) push(c);
+  for (const c of Array.isArray(local) ? local : []) push(c);
   return out;
 }
 
@@ -4710,6 +4714,8 @@ function removeOldCover(oldUrl, newUrl) {
     if (!book) return json(res, 404, { error: '书籍不存在' });
     const online = remote.listDevices().filter((d) => d.online && d.enabled !== false && !d.debug);
     if (!online.length) return json(res, 200, { ok: false, reason: 'no-device' });
+    const existingJob = remote.findJob('toc', book.bookUrl);
+    if (existingJob) return json(res, 200, { ok: true, jobId: existingJob.id, devices: online.length, bookUrl: book.bookUrl, reused: true });
     const job = remote.create(
       'toc',
       { source: book.origin || '', bookUrl: book.bookUrl, name: book.name, origin: book.origin || '', chapters: book.chapters || [], mode: 'cache-merge' },
@@ -4720,15 +4726,17 @@ function removeOldCover(oldUrl, newUrl) {
         if (!r || !r.ok || !r.data) return;
         const chapters = normalizeBusChapters(r.data.chapters);
         if (!chapters || !chapters.length) return;
-        const merged = mergeTocChapters(book.chapters || [], chapters);
+        const current = store.findBook(book.bookUrl);
+        if (!current) return;
+        const merged = mergeTocChapters(current.chapters || [], chapters);
         if (!merged.length) return;
-        book.chapters = merged;
-        book.totalChapterNum = book.chapters.length;
-        book.tocAt = Date.now();
-        book.tocVia = 'client-task';
-        try { store.upsertBook(book); } catch { /* ignore */ }
-        try { db.recordToc(book.bookUrl, book.origin || '', chapters); } catch { /* ignore */ }
-        events.broadcast({ type: 'toc', bookUrl: book.bookUrl, total: chapters.length, changed: true, tocAt: book.tocAt });
+        current.chapters = merged;
+        current.totalChapterNum = merged.length;
+        current.tocAt = Date.now();
+        current.tocVia = 'client-task';
+        try { store.upsertBook(current); } catch { /* ignore */ }
+        try { db.recordToc(current.bookUrl, current.origin || '', merged); } catch { /* ignore */ }
+        events.broadcast({ type: 'toc', bookUrl: current.bookUrl, total: merged.length, changed: true, tocAt: current.tocAt });
       })
       .catch(() => { /* 客户端超时/失败时保留旧目录 */ });
     return json(res, 200, { ok: true, jobId: job.id, devices: online.length, bookUrl: book.bookUrl });
@@ -7266,7 +7274,34 @@ function main() {
   }
 
   const tcp = http.createServer(server.listeners('request')[0]);
-  try { remote.init(store.dataDir); } catch (e) { console.error('[legado-web] 软总线状态加载失败:', e.message); }
+  try {
+    remote.init(store.dataDir);
+    // 重启前未完成的 toc 任务：重新挂接合并处理，避免客户端回传被静默丢弃
+    for (const job of remote.takeRestoredJobs()) {
+      if (job.type === 'toc' && job.payload && job.payload.bookUrl) {
+        job.resolve = (r) => {
+          try {
+            if (!r || !r.ok || !r.data) return;
+            const current = store.findBook(job.payload.bookUrl);
+            if (!current) return;
+            const chapters = normalizeBusChapters(r.data.chapters);
+            if (!chapters || !chapters.length) return;
+            const merged = mergeTocChapters(current.chapters || [], chapters);
+            if (!merged.length) return;
+            current.chapters = merged;
+            current.totalChapterNum = merged.length;
+            current.tocAt = Date.now();
+            current.tocVia = 'client-task';
+            store.upsertBook(current);
+            try { db.recordToc(current.bookUrl, current.origin || '', merged); } catch { /* ignore */ }
+            events.broadcast({ type: 'toc', bookUrl: current.bookUrl, total: merged.length, changed: true, tocAt: current.tocAt });
+          } catch { /* ignore */ }
+        };
+      } else {
+        remote.abandon(job.id);
+      }
+    }
+  } catch (e) { console.error('[legado-web] 软总线状态加载失败:', e.message); }
   
 // 启动即整理一次书架：删掉墓碑里残留的、合并重复条目
 (async () => {

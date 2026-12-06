@@ -24,6 +24,7 @@ const recent = []; // 最近回传，排查用
 let stateFile = '';
 let saveTimer = null;
 const waiters = new Set(); // 长轮询等待者：有新任务/结果时立刻唤醒
+const restoredJobs = []; // 重启后恢复的任务，供上层重新挂接完成处理
 
 function notifyWaiters() {
   for (const fn of [...waiters]) {
@@ -41,12 +42,31 @@ function init(dir) {
     }
     for (const j of raw.jobs || []) {
       if (!j || !j.id || (j.expireAt && j.expireAt <= now)) continue;
-      jobs.set(j.id, { ...j, resolve: null, timer: null });
+      const restored = { ...j, resolve: null, timer: null };
+      jobs.set(j.id, restored);
+      restoredJobs.push(restored);
     }
     for (const [id, rec] of raw.done || []) {
       if (rec && now - (rec.at || 0) < DONE_TTL) done.set(id, rec);
     }
   } catch { /* 首次启动或文件损坏，忽略 */ }
+}
+
+function takeRestoredJobs() {
+  const list = restoredJobs.slice();
+  restoredJobs.length = 0;
+  return list;
+}
+
+function findJob(type, bookUrl) {
+  const t = String(type || '');
+  const u = String(bookUrl || '');
+  for (const j of jobs.values()) {
+    if (j.type !== t) continue;
+    if (u && String(j.payload && (j.payload.bookUrl || j.payload.url) || '') !== u) continue;
+    return j;
+  }
+  return null;
 }
 
 function saveSoon() {
@@ -138,7 +158,7 @@ function verifyDevice(id, secret = '') {
   if (!dev) return { ok: false, reason: 'unknown-device' };
   if (!dev.secret) return { ok: true, legacy: true };
   const provided = String(secret || '');
-  if (provided && safeEqual(provided, dev.secret)) return { ok: true };
+  if (provided) return safeEqual(provided, dev.secret) ? { ok: true } : { ok: false, reason: 'device-secret-required' };
   const graceMs = Number(process.env.LEGADO_BUS_SECRET_GRACE_MS || 7 * 24 * 3600 * 1000);
   if (Date.now() - Number(dev.secretAt || 0) < graceMs) return { ok: true, legacy: true, issued: false };
   return { ok: false, reason: 'device-secret-required' };
@@ -499,5 +519,5 @@ function stats() {
 module.exports = {
   request, create, abandon, pending, complete, stats, hello, touch, bumpHandled, debugSnapshot,
   listDevices, setEnabled, removeDevice, isDebugDevice, classOf,
-  init, flush, verifyDevice, waitForJobs, saveSoon,
+  init, flush, verifyDevice, waitForJobs, saveSoon, takeRestoredJobs, findJob,
 };
