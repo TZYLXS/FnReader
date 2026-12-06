@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.1.0
+version=4.1.1
 display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=书源批量启用；disabledSources 下发；TOC 缓存合并回传；离线任务锁修复；本地 PDF 不跨端同步；客户端 APK 缓存（404 fallback GitHub）
+changelog=修复 App 读取服务端本地 md/电子书：/api/m/content 直接返回本地正文（local-md/local-ebook），不再走软总线

@@ -3916,6 +3916,25 @@ async function route(req, res, url) {
     if (book && book.bookUrl) prefetchCancel(book.bookUrl);
     if (!book) return json(res, 404, { error: '书籍不在书架中' });
     const index = Number(searchParams.get('index') || 0);
+    // 本地 md / 电子书：App 端也直接读服务端本地内容，不走软总线
+    const localSha = (book.localMd && book.localMd.sha1) || (book.localEbook && book.localEbook.sha1) || ebookRender.parseUrl(book.bookUrl);
+    if (localSha) {
+      const data = ebookRender.content(store.dataDir, localSha, index);
+      if (data) {
+        const total = (book.chapters && book.chapters.length) || (ebookRender.toc(store.dataDir, localSha) || {}).chapters?.length || 0;
+        return json(res, 200, {
+          bookUrl: book.bookUrl,
+          title: data.title || (book.chapters && book.chapters[index] ? book.chapters[index].title : ''),
+          index,
+          total,
+          prev: index > 0 && book.chapters && book.chapters[index - 1] ? book.chapters[index - 1].title : '',
+          next: book.chapters && book.chapters[index + 1] ? book.chapters[index + 1].title : '',
+          paragraphs: data.paragraphs || [],
+          markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '',
+          via: book.localMd ? 'local-md' : 'local-ebook',
+        });
+      }
+    }
     if (!book.chapters || !book.chapters.length) {
       try {
         await ensureToc(book);
