@@ -1370,7 +1370,7 @@ POST /api/connect/pair
 - `local=1`：跳过软总线手机解析（诊断）
 - 本地电子书 `ebook://` 也返回 `tocAt`
 
-### 20.y 加书即预热目录（4.1.0）
+### 20.y 加书即预热目录（4.1.1）
 
 `POST /api/m/books`、`POST /api/books`、`POST /api/m/progress/batch` 新建书时，服务端会自动发起一次目录解析：
 
@@ -1380,13 +1380,13 @@ POST /api/connect/pair
 - `local://`、`ebook://` 跳过
 - 可用环境变量调整：`LEGADO_TOC_WARM_GAP_MS`、`LEGADO_TOC_WARM_PER_BATCH`、`LEGADO_TOC_WARM_RETRIES`
 
-### 20.z 停用书源与 PDF 同步（4.1.0）
+### 20.z 停用书源与 PDF 同步（4.1.1）
 
 - `/api/m/sync` 返回 `disabledSources`：客户端软总线代理必须跳过这些源
 - 本地 PDF 不跨端同步：服务端 `shelf` 不含 PDF；客户端 `POST /api/m/books` 推本地 PDF 会被忽略并计入 `skippedPdf`
 - 两端都有同一 PDF 文件时，各自本地书库保留，不通过同步接口搬运
 
-### 20.aa 客户端 APK 下载（4.1.0）
+### 20.aa 客户端 APK 下载（4.1.1）
 
 1. 先请求 `GET /api/client/apk/info` 取 `cached/size/sha256/fallback`
 2. 下载 `GET /api/client/apk`；服务端未缓存会回源 GitHub 并缓存
