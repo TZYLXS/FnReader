@@ -438,6 +438,10 @@ details.section[open] > summary { border-bottom: 1px solid var(--line); }
 .drawer-head { display: flex; align-items: baseline; gap: 8px; padding: 16px 16px 8px; }
 .drawer-head h3 { margin: 0; font-size: 15px; }
 .drawer-sub { font-size: 12px; color: var(--text-2); }
+.catalog-pager { display: flex; align-items: center; gap: 8px; padding: 0 16px 8px; font-size: 12px; }
+.cat-btn { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 4px 10px; font-size: 12px; }
+.cat-btn:disabled { opacity: .45; }
+.cat-range { flex: 1; text-align: center; color: var(--text-2); }
 #chapter-list .item { display: flex; gap: 10px; align-items: baseline; }
 #chapter-list .item .no {
   flex: none;

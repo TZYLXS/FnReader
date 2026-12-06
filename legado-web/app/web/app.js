@@ -337,10 +337,13 @@ async function renderShelf() {
       view.innerHTML = `
         <header class="amz-head">
           <div class="amz-top">
-            <a class="amz-brand" href="#/shelf">飞牛阅读</a>
+            <a class="amz-brand" href="#/shelf">阅读Pro</a>
             <form class="amz-search" id="amz-search">
-              <select id="amz-scope" aria-label="搜索范围"><option value="book">图书</option><option value="author">作者</option></select>
-              <input id="amz-kw" type="search" placeholder="搜索书名、作者或书源" enterkeyhint="search" />
+              <select id="amz-scope" aria-label="搜索范围">
+                <option value="shelf">本地书架</option>
+                <option value="source">书源搜索</option>
+              </select>
+              <input id="amz-kw" type="search" placeholder="搜索书架中的书名/作者" enterkeyhint="search" />
               <button type="submit" aria-label="搜索">
                 <svg viewBox="0 0 20 20" width="19" height="19" aria-hidden="true">
                   <circle cx="8.5" cy="8.5" r="5.6" fill="none" stroke="#111" stroke-width="2.1"/>
@@ -397,8 +400,11 @@ async function renderShelf() {
 
       let filter = 'all';
       let sort = 'recent';
+      let shelfKw = '';
       const renderList = () => {
         let list = books.slice();
+        const kw = shelfKw.trim().toLowerCase();
+        if (kw) list = list.filter((b) => String(b.name || '').toLowerCase().includes(kw) || String(b.author || '').toLowerCase().includes(kw));
         if (filter === 'reading') list = list.filter((b) => b.durChapterIndex > 0);
         else if (filter === 'unread') list = list.filter((b) => !b.durChapterIndex);
         else if (filter === 'local') list = list.filter(localOf);
@@ -406,9 +412,9 @@ async function renderShelf() {
         if (sort === 'name') list.sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans'));
         else if (sort === 'progress') list.sort((a, b) => pctOf(b) - pctOf(a));
         else list.sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0));
-        $('#amz-count').textContent = list.length
-          ? `显示：1-${list.length} 条，共 ${books.length} 条`
-          : `没有符合条件的结果，共 ${books.length} 条`;
+        $('#amz-count').textContent = shelfKw
+          ? `书架搜索「${shelfKw}」：${list.length} 条`
+          : (list.length ? `显示：1-${list.length} 条，共 ${books.length} 条` : `没有符合条件的结果，共 ${books.length} 条`);
         $('#amz-list').innerHTML = list.length
           ? list.map(item).join('')
           : `<div class="amz-empty">${books.length ? '没有符合条件的书' : '书架还是空的<br />用顶部搜索找书，或到「书源」导入书源'}</div>`;
@@ -429,9 +435,18 @@ async function renderShelf() {
       window.addEventListener('resize', moveInd);
       const syncSide = () => view.querySelectorAll('.amz-side-link[data-filter]').forEach((c) => c.classList.toggle('on', c.dataset.filter === filter));
 
+      $('#amz-scope').onchange = () => {
+        const shelf = $('#amz-scope').value === 'shelf';
+        $('#amz-kw').placeholder = shelf ? '搜索书架中的书名/作者' : '输入书名/作者，搜索全部书源';
+      };
       $('#amz-search').onsubmit = (e) => {
         e.preventDefault();
         const kw = $('#amz-kw').value.trim();
+        if ($('#amz-scope').value === 'shelf') {
+          shelfKw = kw;
+          renderList();
+          return;
+        }
         if (!kw) return;
         state.search.key = kw;
         location.hash = '#/search';
@@ -1534,6 +1549,11 @@ function renderReaderShell() {
           <h3 id="drawer-title">目录</h3>
           <span class="drawer-sub" id="drawer-sub"></span>
         </div>
+        <div class="catalog-pager">
+          <button class="cat-btn" id="cat-prev">‹ 上一段</button>
+          <span class="cat-range" id="cat-range"></span>
+          <button class="cat-btn" id="cat-next">下一段 ›</button>
+        </div>
         <div class="list" id="chapter-list"></div>
       </div>
     </div>`;
@@ -1623,8 +1643,7 @@ function renderReaderShell() {
   }
 
   const list = $('#chapter-list');
-  // P1-5：首屏只画 300 条，滚到接近底部再追加，上万章目录不再卡主线程
-  renderCatalogList(CATALOG_PAGE);
+  initCatalogPager();
   list.onclick = (e) => {
     const item = e.target.closest('.item');
     if (!item) return;
@@ -1633,42 +1652,47 @@ function renderReaderShell() {
   };
 }
 
-/** P1-1/P1-5：目录列表分页渲染，首屏 300 条，滚动追加 */
-const CATALOG_PAGE = 300;
-let catalogShown = 0;
+/** 目录按每 100 章分段：5000 章也只渲染当前段，翻段按钮/上一段/下一段 */
+const CATALOG_SEGMENT = 100;
+let catalogSeg = 0;
 function catalogItemHtml(c, i) {
   return `<div class="item" data-i="${i}"><span class="no">${i + 1}</span>${esc(c.title)}</div>`;
 }
-function updateCatalogSub() {
+function catalogSegmentCount() {
   const r = state.reader;
-  const sub = $('#drawer-sub');
-  if (!r || !sub) return;
-  sub.textContent = catalogShown >= r.chapters.length
-    ? `共 ${r.chapters.length} 章`
-    : `共 ${r.chapters.length} 章（已显示 ${catalogShown}）`;
+  return r ? Math.max(1, Math.ceil(r.chapters.length / CATALOG_SEGMENT)) : 1;
 }
-function renderCatalogList(limit) {
+function renderCatalogList(seg) {
   const r = state.reader;
   const list = $('#chapter-list');
   if (!r || !list) return;
-  catalogShown = Math.min(r.chapters.length, Number(limit) || CATALOG_PAGE);
-  list.innerHTML = r.chapters.slice(0, catalogShown).map(catalogItemHtml).join('');
-  updateCatalogSub();
-  list.onscroll = () => {
-    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 500) appendCatalogChunk();
-  };
+  const total = r.chapters.length;
+  const maxSeg = catalogSegmentCount();
+  let n = Number(seg);
+  if (!Number.isFinite(n)) n = Math.floor((r.index || 0) / CATALOG_SEGMENT);
+  catalogSeg = Math.max(0, Math.min(maxSeg - 1, n));
+  const start = catalogSeg * CATALOG_SEGMENT;
+  const end = Math.min(total, start + CATALOG_SEGMENT);
+  list.innerHTML = r.chapters
+    .slice(start, end)
+    .map((c, i) => catalogItemHtml(c, start + i))
+    .join('');
+  const sub = $('#drawer-sub');
+  if (sub) sub.textContent = `共 ${total} 章`;
+  const range = $('#cat-range');
+  if (range) range.textContent = total ? `第 ${start + 1}–${end} 章 · ${catalogSeg + 1}/${maxSeg} 段` : '暂无章节';
+  const prev = $('#cat-prev');
+  const next = $('#cat-next');
+  if (prev) prev.disabled = catalogSeg <= 0;
+  if (next) next.disabled = catalogSeg >= maxSeg - 1;
+  list.onscroll = null;
 }
-function appendCatalogChunk(step) {
-  const r = state.reader;
-  const list = $('#chapter-list');
-  if (!r || !list || catalogShown >= r.chapters.length) return;
-  const next = Math.min(r.chapters.length, catalogShown + (Number(step) || CATALOG_PAGE));
-  list.insertAdjacentHTML(
-    'beforeend',
-    r.chapters.slice(catalogShown, next).map((c, i) => catalogItemHtml(c, catalogShown + i)).join('')
-  );
-  catalogShown = next;
-  updateCatalogSub();
+function initCatalogPager() {
+  renderCatalogList();
+  const prev = $('#cat-prev');
+  const next = $('#cat-next');
+  if (prev) prev.onclick = () => renderCatalogList(catalogSeg - 1);
+  if (next) next.onclick = () => renderCatalogList(catalogSeg + 1);
 }
 
 function toggleDrawer() {
@@ -1679,11 +1703,11 @@ function toggleDrawer() {
     const r = state.reader;
     const list = $('#chapter-list');
     if (!r || !list) return;
-    // 打开目录时先把当前章标出来，再按索引算滚动位置（不用 scrollIntoView，
-    // 它会把整页一起滚走，表现成「目录总是停在最后一张」）
+    // 打开目录时定位到当前章所在段，段内滚动到当前章
+    renderCatalogList(Math.floor((r.index || 0) / CATALOG_SEGMENT));
     const items = $$('#chapter-list .item');
     items.forEach((el) => el.classList.toggle('on', Number(el.dataset.i) === r.index));
-    const cur = items[r.index];
+    const cur = list.querySelector(`.item[data-i="${r.index}"]`);
     if (cur) list.scrollTop = Math.max(0, cur.offsetTop - list.clientHeight / 2);
     else list.scrollTop = 0;
   }
@@ -2397,6 +2421,7 @@ function renderBulkBar() {
     <span style="flex:1">已选 <b>${sourceUI.picked.size}</b> 个</span>
     <button class="btn" id="bulk-all" style="padding:6px 10px;font-size:12px">全选</button>
     <button class="btn" id="bulk-none" style="padding:6px 10px;font-size:12px">清空</button>
+    <button class="btn" id="bulk-enable" style="padding:6px 10px;font-size:12px">启用</button>
     <button class="btn" id="bulk-del" style="padding:6px 10px;font-size:12px;background:var(--danger);color:#fff;border-color:transparent">删除</button>`;
   const all = () => {
     sourceUI.picked.clear();
@@ -2407,6 +2432,18 @@ function renderBulkBar() {
   $('#bulk-none').onclick = () => {
     sourceUI.picked.clear();
     renderSourceList($('#src-filter') ? $('#src-filter').value.trim().toLowerCase() : '');
+  };
+  $('#bulk-enable').onclick = async () => {
+    const urls = [...sourceUI.picked];
+    if (!urls.length) return toast('还没有选择书源');
+    try {
+      const r = await api('/sources/batch-enable', { method: 'POST', body: { urls } });
+      toast(`已启用 ${r.enabled} 个书源`);
+      sourceUI.picked.clear();
+      renderSources();
+    } catch (e) {
+      toast('启用失败：' + e.message);
+    }
   };
   $('#bulk-del').onclick = async () => {
     const urls = [...sourceUI.picked];

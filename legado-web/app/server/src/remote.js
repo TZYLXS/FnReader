@@ -347,6 +347,9 @@ function pending(limit = 5, deviceId = '') {
       if (!j.dispatchedTo) return true;
       // 当前设备已经在处理的任务不要再次派发；把剩余槽位留给等待中的任务。
       if (j.dispatchedTo === dev.id) return false;
+      // 持有锁的设备离线/被移除：立刻释放，避免多台在线却没人能领
+      const owner = devices.get(j.dispatchedTo);
+      if (!owner || !online(owner)) { releaseJob(j); return true; }
       return now - (j.dispatchedAt || 0) > LOCK_MS; // 锁过期可重新领取
     });
   const sorted = weights.sortJobs(eligible, dev, classes, now);

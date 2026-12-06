@@ -2058,17 +2058,37 @@ function normalizeBusChapters(raw, limit = 20000) {
   return out;
 }
 
+/** 合并客户端回传的目录：按 url/title 去重，本地顺序优先，新增章节追加 */
+function mergeTocChapters(local, remote) {
+  const out = [];
+  const seenUrl = new Set();
+  const seenTitle = new Set();
+  const push = (c) => {
+    const url = String(c.url || '');
+    const title = String(c.title || '').trim();
+    if (!title) return;
+    if (url && seenUrl.has(url)) return;
+    if (!url && seenTitle.has(title)) return;
+    if (url) seenUrl.add(url);
+    seenTitle.add(title);
+    out.push({ index: out.length, title, url });
+  };
+  for (const c of Array.isArray(local) ? local : []) push(c);
+  for (const c of Array.isArray(remote) ? remote : []) push(c);
+  return out;
+}
+
 async function remoteToc(book) {
   const r = await remote.request(
     'toc',
-    { source: book.origin || '', bookUrl: book.bookUrl, name: book.name },
+    { source: book.origin || '', bookUrl: book.bookUrl, name: book.name, chapters: book.chapters || [], mode: 'cache-merge' },
     20000
   );
   if (!r.ok || !r.data) return null;
   const chapters = normalizeBusChapters(r.data.chapters);
   if (!chapters || !chapters.length) return null;
-  if (r.data.normalized === true) return chapters;
-  return normalizeTocOffload(chapters);
+  const list = r.data.normalized === true ? chapters : await normalizeTocOffload(chapters);
+  return mergeTocChapters(book.chapters || [], list);
 }
 
 /** 让手机端解析正文（返回段落） */
@@ -4673,7 +4693,7 @@ function removeOldCover(oldUrl, newUrl) {
     if (!online.length) return json(res, 200, { ok: false, reason: 'no-device' });
     const job = remote.create(
       'toc',
-      { source: book.origin || '', bookUrl: book.bookUrl, name: book.name, origin: book.origin || '' },
+      { source: book.origin || '', bookUrl: book.bookUrl, name: book.name, origin: book.origin || '', chapters: book.chapters || [], mode: 'cache-merge' },
       { waitMs: 5 * 60 * 1000, ttlMs: 5 * 60 * 1000 }
     );
     job.promise
@@ -4681,8 +4701,10 @@ function removeOldCover(oldUrl, newUrl) {
         if (!r || !r.ok || !r.data) return;
         const chapters = normalizeBusChapters(r.data.chapters);
         if (!chapters || !chapters.length) return;
-        book.chapters = chapters;
-        book.totalChapterNum = chapters.length;
+        const merged = mergeTocChapters(book.chapters || [], chapters);
+        if (!merged.length) return;
+        book.chapters = merged;
+        book.totalChapterNum = book.chapters.length;
         book.tocAt = Date.now();
         book.tocVia = 'client-task';
         try { store.upsertBook(book); } catch { /* ignore */ }
@@ -4691,6 +4713,62 @@ function removeOldCover(oldUrl, newUrl) {
       })
       .catch(() => { /* 客户端超时/失败时保留旧目录 */ });
     return json(res, 200, { ok: true, jobId: job.id, devices: online.length, bookUrl: book.bookUrl });
+  }
+
+  // 客户端 APK 缓存：服务端缓存一份，客户端可从这里下载；上游 404 时返回 fallback
+  if ((p === '/api/client/apk' || p === '/api/client/apk/info') && method === 'GET') {
+    const os = require('node:os'); // eslint-disable-line
+    const apkDir = path.join(store.dataDir, 'cache', 'apk');
+    const source = String(process.env.LEGADO_APK_URL || store.config.apkSourceUrl || 'https://github.com/TZYLXS/FnReader/releases/latest/download/bus-debug.apk').trim();
+    const name = path.basename(String(store.config.apkName || 'bus-debug.apk')).replace(/[^\w.\-]/g, '') || 'client.apk';
+    const file = path.join(apkDir, name);
+    fs.mkdirSync(apkDir, { recursive: true });
+    const info = () => {
+      let size = 0, sha = '';
+      try { const b = fs.readFileSync(file); size = b.length; sha = crypto.createHash('sha256').update(b).digest('hex'); } catch { /* not cached */ }
+      return {
+        url: '/api/client/apk',
+        cached: !!size,
+        size,
+        sha256: sha,
+        name,
+        source,
+        fallback: source,
+      };
+    };
+    if (p === '/api/client/apk/info') return json(res, 200, info());
+    // 缓存存在直接下发
+    if (fs.existsSync(file) && fs.statSync(file).size > 0) {
+      const buf = fs.readFileSync(file);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Length': buf.length,
+        'Content-Disposition': `attachment; filename="${name}"`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(buf);
+    }
+    // 回源仓库；失败/404 返回 fallback，由客户端自行去 GitHub 下载
+    try {
+      const r = await requestBinary(source, { timeout: 60000 });
+      if (r.status >= 200 && r.status < 300 && r.buffer && r.buffer.length) {
+        const tmp = file + '.tmp';
+        fs.writeFileSync(tmp, r.buffer);
+        fs.renameSync(tmp, file);
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Length': r.buffer.length,
+          'Content-Disposition': `attachment; filename="${name}"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        return res.end(r.buffer);
+      }
+      return json(res, 404, { error: 'APK 暂不可用', code: 'apk-unavailable', fallback: source });
+    } catch (e) {
+      return json(res, 404, { error: 'APK 暂不可用：' + (e.message || e), code: 'apk-unavailable', fallback: source });
+    }
   }
 
   // App 上传封面：JSON {bookUrl, data(base64)} 或 raw image + ?bookUrl=
@@ -4761,6 +4839,7 @@ function removeOldCover(oldUrl, newUrl) {
     let pending = 0;
     ensureTombstone();
     let skippedDeleted = 0;
+    let skippedPdf = 0;
     const addedUrls = [];
     const deviceId = String(req.headers['x-device-id'] || req.headers['x-device'] || '').trim() || 'unknown';
     for (const item of list) {
@@ -4768,6 +4847,12 @@ function removeOldCover(oldUrl, newUrl) {
       const isLocal = !!(item && (item.localFile === true || (!/^https?:/i.test(bookUrl) && (item.fileName || bookUrl))));
       if (item && !item.addedBy) item.addedBy = deviceId;
       if (isLocal) {
+        // 本地 PDF 不跨端同步：客户端本地 PDF 不推给服务端
+        const nameHint = String(item.fileName || item.localEbook && item.localEbook.name || bookUrl || '');
+        if (/\.pdf$/i.test(nameHint) || String(item.localEbook && item.localEbook.format || item.ebookFormat || '').toLowerCase() === 'pdf') {
+          skippedPdf++;
+          continue;
+        }
         // 本地书：客户端同步也必须尊重删除墓碑，否则删掉会被整批推回
         const dead = localBookTombstoned(item);
         if (dead && item.force !== true) {
@@ -4858,7 +4943,7 @@ function removeOldCover(oldUrl, newUrl) {
         if (url) scheduleMetaEnrich(url, 2000 + i * 2000);
       });
     }
-    return json(res, 200, { ok: true, added, updated, bound, pending, skippedDeleted, total: store.books.length });
+    return json(res, 200, { ok: true, added, updated, bound, pending, skippedDeleted, skippedPdf, total: store.books.length });
   }
 
   // 批量回传阅读进度（App 同步用）
@@ -5117,6 +5202,24 @@ function removeOldCover(oldUrl, newUrl) {
     }
     store.saveSources(store.sources);
     return json(res, 200, { ok: true, disabled });
+  }
+
+  // 批量启用勾选的书源
+  if (p === '/api/sources/batch-enable' && method === 'POST') {
+    const body = await readJson(req);
+    const urls = Array.isArray(body && body.urls) ? body.urls.filter(Boolean) : [];
+    if (!urls.length) return json(res, 400, { error: '没有选择书源' });
+    const set = new Set(urls);
+    let enabled = 0;
+    for (const s of store.sources) {
+      if (set.has(s.bookSourceUrl) && s.enabled === false) {
+        s.enabled = true;
+        s.lastUpdateTime = Date.now();
+        enabled++;
+      }
+    }
+    store.saveSources(store.sources);
+    return json(res, 200, { ok: true, enabled, total: store.sources.length });
   }
 
   // 批量删除勾选的书源（先备份）
