@@ -2061,27 +2061,68 @@ function normalizeBusChapters(raw, limit = 20000) {
 /** 合并客户端回传的目录：按 url/title 去重，本地顺序优先，新增章节追加 */
 function mergeTocChapters(local, remote) {
   const out = [];
-  const seenUrl = new Set();
-  const seenTitle = new Set();
+  const urlMap = new Map();
+  const titleMap = new Map();
   const normUrl = (u) => String(u || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-  const normTitle = (t) => String(t || '').replace(/\s+/g, '').toLowerCase();
-  const push = (c) => {
+  const normTitle = (t) => String(t || '').replace(/[\s\u3000]+/g, '').toLowerCase();
+  const keyOf = (c) => {
     const url = String(c.url || '');
+    if (url) return 'u:' + normUrl(url);
+    const title = normTitle(c.title);
+    return title ? 't:' + title : '';
+  };
+  const pushRemote = (c) => {
     const title = String(c.title || '').trim();
     if (!title) return;
-    const uk = url ? normUrl(url) : '';
+    const url = String(c.url || '');
     const tk = normTitle(title);
-    if ((uk && seenUrl.has(uk)) || (tk && seenTitle.has(tk))) return;
-    if (uk) seenUrl.add(uk);
-    if (tk) seenTitle.add(tk);
+    if (url) {
+      const uk = normUrl(url);
+      if (urlMap.has(uk)) return;
+      urlMap.set(uk, out.length);
+    } else if (tk) {
+      if (titleMap.has(tk)) return;
+      titleMap.set(tk, out.length);
+    }
     out.push({ index: out.length, title, url });
   };
-  // 客户端回传的列表是“缓存+服务端+线上”合并后的完整顺序，按它排列，缺失的本地章追加
-  for (const c of Array.isArray(remote) ? remote : []) push(c);
-  for (const c of Array.isArray(local) ? local : []) push(c);
-  return out;
+  // 客户端回传列表是缓存+服务端+线上合并后的顺序，按其顺序为主
+  for (const c of Array.isArray(remote) ? remote : []) pushRemote(c);
+  // 本地独有章节按其本地顺序插入（前一个本地章之后），避免追加到末尾
+  const findIndex = (c) => {
+    const url = String(c.url || '');
+    if (url && urlMap.has(normUrl(url))) return urlMap.get(normUrl(url));
+    const tk = normTitle(c.title);
+    if (!url && tk && titleMap.has(tk)) return titleMap.get(tk);
+    return -1;
+  };
+  let ptr = 0;
+  const localList = Array.isArray(local) ? local : [];
+  for (let li = 0; li < localList.length; li++) {
+    const c = localList[li];
+    const title = String(c.title || '').trim();
+    if (!title) continue;
+    const hit = findIndex(c);
+    if (hit >= 0) { ptr = hit + 1; continue; }
+    // 插入位置：优先放在「下一个本地章」之前；找不到再看前一个匹配章之后
+    let nextHit = -1;
+    for (let k = li + 1; k < localList.length; k++) {
+      const h = findIndex(localList[k]);
+      if (h >= 0) { nextHit = h; break; }
+    }
+    const at = nextHit >= 0 ? nextHit : ptr;
+    const item = { title, url: String(c.url || '') };
+    out.splice(at, 0, item);
+    ptr = at + 1;
+    // 插入后重建索引
+    urlMap.clear(); titleMap.clear();
+    out.forEach((x, i) => {
+      if (x.url) urlMap.set(normUrl(x.url), i);
+      else { const tk = normTitle(x.title); if (tk) titleMap.set(tk, i); }
+    });
+  }
+  return out.map((c, i) => ({ index: i, title: c.title, url: c.url }));
 }
-
 async function remoteToc(book) {
   const r = await remote.request(
     'toc',

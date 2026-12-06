@@ -86,7 +86,7 @@
 - `bookUrl` 不在书架返回 400 `book-not-found`，不落盘
 - `/api/m/sync?full=1` 的 `coverUrl` 返回绝对地址（与 `/api/books` 一致）
 
-### 4.1.2 书源批量启停
+### 4.1.3 书源批量启停
 
 ```
 POST /api/sources/batch-enable
@@ -252,18 +252,18 @@ GET /api/toc?url=<bookUrl>[&refresh=1][&local=1]
 - TRE 分片 `/api/m/ebook/part` 额外接受 TRE 自定义令牌
 - 所有接口默认 JSON；`/api/search`、`/api/events` 是 SSE
 
-## 鉴权与安全头（4.1.2）
+## 鉴权与安全头（4.1.3）
 
 - 推荐统一使用 `X-Api-Token` 请求头；`?token=` 仅对 `/api/m/*` 旧客户端保留
 - 静态页面响应带 `Content-Security-Policy: frame-ancestors 'self'`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`
 - 令牌不再出现在网页/配置接口的查询串里，避免代理日志与 Referer 泄漏
 
-## 4.1.2 同步字段
+## 4.1.3 同步字段
 
 - `GET /api/m/sync` 新增 `disabledSources`（服务端停用书源 URL 列表）
 - 本地 PDF 不再出现在 `shelf` 中，客户端上传本地 PDF 返回 `skippedPdf`
 
-## 客户端 APK 缓存（4.1.2）
+## 客户端 APK 缓存（4.1.3）
 
 ```
 GET /api/client/apk          下载缓存的客户端 APK（首次回源 GitHub Releases 并落盘）
