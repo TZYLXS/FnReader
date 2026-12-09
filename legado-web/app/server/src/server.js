@@ -3563,15 +3563,17 @@ function safeUserDir(input, roots = []) {
   } catch {
     real = require('node:path').resolve(raw);
   }
-  const lower = real.toLowerCase();
-  if (lower.includes('/@app')) return '';
   const allowedRoots = (roots || []).filter(Boolean).map((r) => {
     try { return require('node:fs').realpathSync(r); } catch { return require('node:path').resolve(r); }
   });
   const underAllowed = allowedRoots.some((r) => real === r || real.startsWith(r.replace(/\/+$/, '') + '/'));
-  const underUserVol = /^\/vol[0-9]+\/[0-9]+\//.test(real) || real.startsWith('/home/');
-  if (allowedRoots.length && !underAllowed) return '';
-  if (!underUserVol && !underAllowed) return '';
+  // 自身数据目录/缓存目录本身就在 /volN/@appdata 下：显式允许的根优先
+  if (underAllowed) return real;
+  const lower = real.toLowerCase();
+  if (lower.includes('/@app')) return '';
+  const underUserVol = /^\/vol[0-9]+\/\d+\//.test(real) || real.startsWith('/home/');
+  if (allowedRoots.length) return '';
+  if (!underUserVol) return '';
   return real;
 }
 
@@ -6771,7 +6773,8 @@ function removeOldCover(oldUrl, newUrl) {
     if (!wanted.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(wanted)) {
       return json(res, 400, { error: '请填写绝对路径' });
     }
-    const safeWanted = process.platform === 'win32' ? path.resolve(wanted) : safeUserDir(wanted, []);
+    const setupRoots = [store.dataDir, path.join(store.dataDir, 'downloads'), store.config.downloadDir].filter(Boolean);
+    const safeWanted = process.platform === 'win32' ? path.resolve(wanted) : safeUserDir(wanted, setupRoots);
     if (!safeWanted) return json(res, 400, { error: '目录不允许（不能指向 @app/系统目录）' });
     try {
       fs.mkdirSync(path.join(safeWanted, 'cache'), { recursive: true });

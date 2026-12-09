@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.1.3
+version=4.1.4
 display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=TOC 合并去重改为 URL 主键，修复同名不同章误删；本地独有章按相邻位置插入
+changelog=修复首次确认缓存位置被 @app 黑名单误拒（自身数据目录/downloadDir 允许）；送审版同签名、不含应用商店
