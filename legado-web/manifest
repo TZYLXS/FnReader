@@ -1,5 +1,5 @@
 appname=legado-web
-version=4.1.4
+version=5.0.0
 display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=修复首次确认缓存位置被 @app 黑名单误拒（自身数据目录/downloadDir 允许）；送审版同签名、不含应用商店
+changelog=5.0.0：新增 Android 客户端自动缓存与更新（ARMv8/ARMv7/Android4），/api/m/client/update 默认服务端、404 回退 GitHub

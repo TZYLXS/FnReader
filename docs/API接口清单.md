@@ -273,3 +273,15 @@ GET /api/client/apk/info     返回 {url,cached,size,sha256,name,source,fallback
 - 缓存路径：`<dataDir>/cache/apk/bus-debug.apk`（可用 config `apkSourceUrl` / `apkName` 或 `LEGADO_APK_URL` 调整）
 - 上游 404/超时：返回 404 `{code:"apk-unavailable", fallback:"<GitHub URL>"}`，客户端改走 fallback
 - `/api/m/sync` 的 `endpoints` 带 `apk / apkInfo / apkFallback`
+
+## 特供：Android 客户端更新（5.0.0）
+
+```
+GET /api/m/client/update            → {variants:[{arch,version,url,fallback,size,sha256}]}
+GET /api/m/client/update?arch=arm64 → 单架构
+GET /api/m/client/apk/<arch>        → APK 二进制（arm64 / armv7 / a4）
+```
+
+- 服务端自动回源 GitHub 最新 Release 并按架构缓存，客户端默认从服务端下载
+- 服务端不可用/404 时客户端使用 `fallback` GitHub 地址
+- 仅特供版包含；送审版无此接口

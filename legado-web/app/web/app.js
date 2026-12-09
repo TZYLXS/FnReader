@@ -93,6 +93,11 @@ function showLoginGate() {
 // 页面里由打包脚本写入的版本号（release.py 会同步）
 const APP_VER = (document.querySelector('meta[name="app-version"]') || { content: '' }).content || '';
 
+/* SPECIAL:BEGIN */
+const SPECIAL_STORE_ENABLED = true;
+/* SPECIAL:END */
+const STORE_ENABLED = typeof SPECIAL_STORE_ENABLED !== 'undefined' && SPECIAL_STORE_ENABLED;
+
 const THEME_OPTIONS = [
   ['light', '浅色'],
   ['sepia', '羊皮纸'],
@@ -255,6 +260,9 @@ async function router() {
   else if (path === '/downloads' || path === '/offline') rendered = renderOffline();
   else if (path === '/books') rendered = renderBooks();
   else if (path === '/setup') rendered = renderSetup();
+  /* SPECIAL:BEGIN */
+  else if (path === '/store') rendered = renderStore();
+  /* SPECIAL:END */
   else if (path.startsWith('/read')) rendered = openReader(params.get('url'), params.get('title'));
   else rendered = renderShelf();
   // 顶栏可能异步渲染，立即插一次 + 下一帧补一次
@@ -3289,6 +3297,38 @@ function layoutSettingsPage(root) {
   }
 }
 
+/* SPECIAL:BEGIN */
+/* ---------------- 应用商店（旗下软件） ---------------- */
+const STORE_PRODUCTS = [
+  { key: 'server', name: '阅读服务端', desc: 'FnReader 服务端（本应用），书架 / 书源 / 同步', url: 'https://github.com/TZYLXS/FnReader/releases' },
+  { key: 'androidPro', name: '阅读 Android Pro', desc: '安卓客户端 Pro，支持软总线代理与封面同步', url: 'https://github.com/TZYLXS/yuedu-android4/releases' },
+  { key: 'androidA4', name: '阅读 Android A4', desc: '安卓 4.4–5.1 兼容客户端', url: 'https://github.com/TZYLXS/yuedu-android4/releases' },
+  { key: 'harmony', name: '阅读 鸿蒙端', desc: 'HarmonyOS 客户端', url: 'https://github.com/TZYLXS' },
+  { key: 'x86', name: '阅读 X86 端', desc: 'Win64 / x86 客户端（FnParse）', url: 'https://github.com/TZYLXS/FnReader-TRE/releases' },
+];
+
+async function renderStore() {
+  let cfg = {};
+  try { cfg = await api('/config'); } catch { cfg = {}; }
+  const overrides = cfg && typeof cfg.storeLinks === 'object' && cfg.storeLinks ? cfg.storeLinks : {};
+  view.innerHTML = `
+    <header class="topbar"><h1>应用商店</h1></header>
+    <div class="section">
+      <h3>阅读系列</h3>
+      ${STORE_PRODUCTS.map((p) => {
+        const url = String(overrides[p.key] || p.url || '');
+        return `<div class="row">
+          <div class="label">${esc(p.name)}<div class="desc">${esc(p.desc)}</div></div>
+          ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener" style="padding:5px 10px;font-size:12px;text-decoration:none">下载</a>` : '<span style="color:var(--text-2);font-size:12px">联系开发者获取</span>'}
+        </div>`;
+      }).join('')}
+      <div class="row"><div class="label">客户端 APK<div class="desc">服务端缓存的安卓调试包，可直接下载</div></div>
+        <a class="btn" href="./api/client/apk" style="padding:5px 10px;font-size:12px;text-decoration:none">下载</a></div>
+    </div>`;
+}
+
+/* SPECIAL:END */
+
 async function renderSettings() {
   // 支持 #/settings?log=1 直接打开更新日志
   if (parseHash().params.get('log') === '1') setTimeout(() => showChangelog(), 300);
@@ -3510,6 +3550,7 @@ async function renderSettings() {
       </div>
       <div class="section">
         <h3>关于</h3>
+        ${STORE_ENABLED ? '<a class="row" href="#/store" style="text-decoration:none"><div class="label">应用商店<div class="desc">阅读服务端、安卓 Pro/A4、鸿蒙端、X86 端</div></div><span style="color:var(--text-2)">›</span></a>' : ''}
         <div class="row" id="open-help" style="cursor:pointer"><div class="label">使用帮助<div class="desc">各版块功能与常用操作</div></div><span style="color:var(--text-2)">›</span></div>
         <div class="row" id="open-log" style="cursor:pointer"><div class="label">更新日志<div class="desc" id="log-row-ver">查看历史版本</div></div><span style="color:var(--text-2)">›</span></div>
         <div class="row" id="open-docs" style="cursor:pointer"><div class="label">软件协议总线说明<div class="desc">随包文档</div></div><span style="color:var(--text-2)">›</span></div>

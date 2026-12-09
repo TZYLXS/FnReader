@@ -67,6 +67,9 @@ const { mergeSources, pullSince } = require('./sourcesync');
 const events = require('./events');
 const remote = require('./remote');
 const busHttp = require('./bus-http');
+/* SPECIAL:BEGIN */
+const clientApk = require('./client-apk');
+/* SPECIAL:END */
 
 // 订阅条目正文的内存缓存（按条目链接）
 const chapterCache = new Map();
@@ -3708,6 +3711,9 @@ async function route(req, res, url) {
   const method = req.method.toUpperCase();
   // 软总线 HTTP 已解绑到 bus-http.js
   if (await busHttp.handle(req, res, url)) return;
+  /* SPECIAL:BEGIN */
+  if (await clientApk.handle(req, res, url, store.dataDir)) return;
+  /* SPECIAL:END */
   // 记录网关挂载前缀，生成返回给「阅读」APK 的绝对地址时要用
   const MOUNT_PREFIX = pathname.startsWith(`/app/${APPNAME}`) ? `/app/${APPNAME}` : '';
 
@@ -4785,6 +4791,7 @@ function removeOldCover(oldUrl, newUrl) {
     return json(res, 200, { ok: true, jobId: job.id, devices: online.length, bookUrl: book.bookUrl });
   }
 
+  /* SPECIAL:BEGIN */
   // 客户端 APK 缓存：服务端缓存一份，客户端可从这里下载；上游 404 时返回 fallback
   if ((p === '/api/client/apk' || p === '/api/client/apk/info') && method === 'GET') {
     const os = require('node:os'); // eslint-disable-line
@@ -4841,6 +4848,7 @@ function removeOldCover(oldUrl, newUrl) {
     }
   }
 
+  /* SPECIAL:END */
   // App 上传封面：JSON {bookUrl, data(base64)} 或 raw image + ?bookUrl=
   if (p === '/api/m/cover' && method === 'POST') {
     const bookUrl = searchParams.get('bookUrl') || '';
