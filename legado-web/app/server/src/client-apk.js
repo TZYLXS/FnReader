@@ -183,4 +183,22 @@ async function handle(req, res, url, dataDir) {
   }
 }
 
-module.exports = { handle, VARIANTS };
+let refreshTimer = null;
+let refreshStarted = false;
+/** 启动内置定时刷新：默认每 6 小时检查一次 GitHub 最新客户端，版本变化才重新下载 */
+function startScheduler(dataDir) {
+  if (refreshStarted) return;
+  refreshStarted = true;
+  const hours = Math.max(1, Number(process.env.CLIENT_APK_REFRESH_HOURS) || 6);
+  const tick = () => {
+    for (const arch of Object.keys(VARIANTS)) {
+      try { startDownload(arch, dataDir); } catch { /* 单架构失败不影响其他 */ }
+    }
+  };
+  setTimeout(tick, 60 * 1000).unref(); // 启动 1 分钟后先检查一次
+  refreshTimer = setInterval(tick, hours * 3600 * 1000);
+  refreshTimer.unref();
+  console.log(`[client-apk] 定时刷新已启用：每 ${hours} 小时检查一次`);
+}
+
+module.exports = { handle, VARIANTS, startScheduler };

@@ -7335,6 +7335,7 @@ function main() {
   const tcp = http.createServer(server.listeners('request')[0]);
   try {
     remote.init(store.dataDir);
+    clientApk.startScheduler(store.dataDir);
     // 重启前未完成的 toc 任务：重新挂接合并处理，避免客户端回传被静默丢弃
     for (const job of remote.takeRestoredJobs()) {
       if (job.type === 'toc' && job.payload && job.payload.bookUrl) {
