@@ -1,14 +1,19 @@
 'use strict';
-// 特供：自动缓存 Android 客户端（ARMv8 / ARMv7 / Android4），客户端更新默认走服务端
+// 特供：自动缓存 Android 客户端（ARMv8 / ARMv7 / Android4）
+// 单飞下载、流式落盘、大小上限、负缓存；请求不阻塞，客户端轮询或回退 GitHub
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { assertSafeUrl } = require('./core/safe-path');
 
 const VARIANTS = {
   arm64: { name: 'ARMv8', repo: 'TZYLXS/yuedu-pro', pattern: /arm64.*\.apk$/i },
   armv7: { name: 'ARMv7', repo: 'TZYLXS/yuedu-pro', pattern: /armv7.*\.apk$/i },
   a4: { name: 'Android 4', repo: 'TZYLXS/yuedu-android4', pattern: /\.apk$/i },
 };
+const SIZE_CAP = 200 * 1024 * 1024;
+const NEG_MS = 30 * 60 * 1000;
+const jobs = new Map();
 
 function json(res, code, data) {
   const body = JSON.stringify(data);
@@ -16,13 +21,17 @@ function json(res, code, data) {
   res.end(body);
 }
 
-function cacheDir(dataDir) {
+function dirOf(dataDir) {
   const dir = path.join(dataDir, 'cache', 'client-apk');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
+const metaPath = (d, a) => path.join(d, a + '.json');
+const apkPath = (d, a) => path.join(d, a + '.apk');
+function readMeta(d, a) { try { return JSON.parse(fs.readFileSync(metaPath(d, a), 'utf8')); } catch { return null; } }
 
-async function fetchJson(url, timeout = 20000) {
+async function fetchJson(url, timeout = 25000) {
+  await assertSafeUrl(url);
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), timeout);
   try {
@@ -30,6 +39,14 @@ async function fetchJson(url, timeout = 20000) {
     if (!r.ok) throw new Error('http ' + r.status);
     return await r.json();
   } finally { clearTimeout(t); }
+}
+
+function allowedDownloadHost(u) {
+  try {
+    const h = new URL(u).hostname.toLowerCase();
+    return h === 'github.com' || h === 'api.github.com' || h === 'objects.githubusercontent.com'
+      || h === 'release-assets.githubusercontent.com' || h === 'raw.githubusercontent.com';
+  } catch { return false; }
 }
 
 async function latestAsset(repo, pattern) {
@@ -40,54 +57,91 @@ async function latestAsset(repo, pattern) {
   return { version: rel.tag_name || '', name: hit.name, url: hit.browser_download_url, size: hit.size };
 }
 
-function metaPath(dir, arch) { return path.join(dir, arch + '.json'); }
-function apkPath(dir, arch) { return path.join(dir, arch + '.apk'); }
-
-function readMeta(dir, arch) {
-  try { return JSON.parse(fs.readFileSync(metaPath(dir, arch), 'utf8')); } catch { return null; }
-}
-
-async function ensure(arch, dataDir) {
-  const v = VARIANTS[arch];
-  if (!v) throw new Error('不支持的架构');
-  const dir = cacheDir(dataDir);
-  const meta = readMeta(dir, arch);
-  const fresh = meta && meta.checkedAt && Date.now() - meta.checkedAt < 6 * 3600 * 1000;
-  if (fresh && fs.existsSync(apkPath(dir, arch)) && fs.statSync(apkPath(dir, arch)).size > 0) return meta;
-  let latest;
-  try { latest = await latestAsset(v.repo, v.pattern); } catch (e) {
-    if (meta) return meta; // 断网时继续用旧缓存
-    throw e;
-  }
-  const file = apkPath(dir, arch);
-  let need = !fs.existsSync(file) || fs.statSync(file).size !== latest.size || meta?.version !== latest.version;
-  if (need) {
-    const c = new AbortController();
-    const t = setTimeout(() => c.abort(), 180000);
+async function streamToFile(url, file, cap) {
+  await assertSafeUrl(url);
+  if (!allowedDownloadHost(url)) throw new Error('下载域名不在白名单');
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), 30 * 60 * 1000);
+  const tmp = file + '.tmp';
+  try {
+    const r = await fetch(url, { signal: c.signal, headers: { 'User-Agent': 'FnReader-client-apk' } });
+    if (!r.ok) throw new Error('download http ' + r.status);
+    if (!r.body) throw new Error('empty body');
+    const ws = fs.createWriteStream(tmp);
+    let size = 0;
+    const reader = r.body.getReader();
     try {
-      const r = await fetch(latest.url, { signal: c.signal });
-      if (!r.ok) throw new Error('download http ' + r.status);
-      const buf = Buffer.from(await r.arrayBuffer());
-      if (latest.size && buf.length !== latest.size) throw new Error('size mismatch');
-      const tmp = file + '.tmp';
-      fs.writeFileSync(tmp, buf);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > cap) { try { reader.cancel(); } catch { /* ignore */ } throw new Error('apk 超过大小上限'); }
+        if (!ws.write(Buffer.from(value))) await new Promise((res) => ws.once('drain', res));
+      }
+      await new Promise((res, rej) => ws.end((e) => (e ? rej(e) : res())));
       fs.renameSync(tmp, file);
-      latest.sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-    } finally { clearTimeout(t); }
-  }
-  const next = {
-    arch, name: v.name, version: latest.version, file: latest.name,
-    size: fs.statSync(file).size,
-    sha256: latest.sha256 || (meta && meta.sha256) || '',
-    fallback: latest.url,
-    checkedAt: Date.now(),
-  };
-  fs.writeFileSync(metaPath(dir, arch), JSON.stringify(next));
-  return next;
+      return size;
+    } catch (e) {
+      try { ws.destroy(); } catch { /* ignore */ }
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw e;
+    }
+  } finally { clearTimeout(t); }
 }
 
-function info(meta, arch) {
-  return { ...meta, url: `/api/m/client/apk/${arch}`, fallback: meta.fallback || '' };
+function startDownload(arch, dataDir) {
+  const v = VARIANTS[arch];
+  const dir = dirOf(dataDir);
+  if (jobs.get(arch)?.running) return jobs.get(arch);
+  const job = { running: true, startedAt: Date.now(), error: '', at: 0 };
+  jobs.set(arch, job);
+  (async () => {
+    try {
+      const latest = await latestAsset(v.repo, v.pattern);
+      const file = apkPath(dir, arch);
+      const metaOld = readMeta(dir, arch);
+      let sha = metaOld && metaOld.version === latest.version ? metaOld.sha256 : '';
+      if (!fs.existsSync(file) || !metaOld || metaOld.version !== latest.version || fs.statSync(file).size !== latest.size) {
+        const size = await streamToFile(latest.url, file, SIZE_CAP);
+        const buf = fs.readFileSync(file);
+        sha = crypto.createHash('sha256').update(buf).digest('hex');
+        if (latest.size && size !== latest.size) throw new Error('size mismatch');
+      }
+      const meta = {
+        arch, name: v.name, version: latest.version, file: latest.name,
+        size: fs.statSync(file).size, sha256: sha, fallback: latest.url, checkedAt: Date.now(),
+      };
+      fs.writeFileSync(metaPath(dir, arch), JSON.stringify(meta));
+      job.error = '';
+    } catch (e) {
+      job.error = String(e.message || e);
+      job.at = Date.now();
+      try { fs.rmSync(apkPath(dir, arch) + '.tmp', { force: true }); } catch { /* ignore */ }
+    } finally {
+      job.running = false;
+    }
+  })();
+  return job;
+}
+
+function info(arch, meta) {
+  const base = { arch, name: VARIANTS[arch].name, url: `/api/m/client/apk/${arch}` };
+  if (!meta) return { ...base, cached: false };
+  return { ...base, ...meta, url: `/api/m/client/apk/${arch}` };
+}
+
+async function status(arch, dataDir, start) {
+  const dir = dirOf(dataDir);
+  const meta = readMeta(dir, arch);
+  const file = apkPath(dir, arch);
+  if (meta && fs.existsSync(file) && fs.statSync(file).size > 0 && Date.now() - (meta.checkedAt || 0) < 6 * 3600 * 1000) {
+    return info(arch, meta);
+  }
+  const job = jobs.get(arch);
+  if (job?.running) return { ...info(arch, meta), downloading: true, startedAt: job.startedAt };
+  if (job && job.error && Date.now() - (job.at || 0) < NEG_MS) return { ...info(arch, meta), error: job.error, retryAfter: 1800 };
+  if (start) startDownload(arch, dataDir);
+  return { ...info(arch, meta), downloading: true };
 }
 
 async function handle(req, res, url, dataDir) {
@@ -98,20 +152,22 @@ async function handle(req, res, url, dataDir) {
     if (p === '/api/m/client/update') {
       const want = String(url.searchParams.get('arch') || '').trim();
       const archs = want ? [want] : Object.keys(VARIANTS);
-      const list = [];
+      const out = [];
       for (const arch of archs) {
-        try { list.push(info(await ensure(arch, dataDir), arch)); }
-        catch (e) { list.push({ arch, name: VARIANTS[arch]?.name || arch, error: String(e.message || e), fallback: '' }); }
+        if (!Object.prototype.hasOwnProperty.call(VARIANTS, arch)) { out.push({ arch, error: '不支持的架构' }); continue; }
+        out.push(await status(arch, dataDir, true));
       }
-      return json(res, 200, want ? list[0] : { variants: list }), true;
+      return json(res, 200, want ? out[0] : { variants: out }), true;
     }
     const arch = p.slice('/api/m/client/apk/'.length).replace(/\.apk$/i, '');
-    if (!VARIANTS[arch]) return json(res, 404, { error: '不支持的架构', code: 'arch' }), true;
-    let meta;
-    try { meta = await ensure(arch, dataDir); } catch (e) {
-      return json(res, 404, { error: '客户端包暂不可用：' + (e.message || e), code: 'apk-unavailable' }), true;
+    if (!Object.prototype.hasOwnProperty.call(VARIANTS, arch)) return json(res, 404, { error: '不支持的架构', code: 'arch' }), true;
+    const dir = dirOf(dataDir);
+    const file = apkPath(dir, arch);
+    const meta = readMeta(dir, arch);
+    if (!meta || !fs.existsSync(file) || fs.statSync(file).size === 0) {
+      const st = await status(arch, dataDir, true);
+      return json(res, 503, { error: '客户端包正在下载或暂不可用', code: 'apk-downloading', status: st }), true;
     }
-    const file = apkPath(cacheDir(dataDir), arch);
     const buf = fs.readFileSync(file);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',

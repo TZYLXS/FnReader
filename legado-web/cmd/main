@@ -1,18 +1,37 @@
 #!/bin/bash
 # Legado 阅读 - fnOS 生命周期脚本（启动/停止/状态）
 
-NODE_BIN="${TRIM_APPDEST}/server/runtime/node/bin/node"
+RUNTIME_ROOT="${TRIM_APPDEST}/server/runtime"
+ARCH=$(uname -m 2>/dev/null || echo x86_64)
+case "$ARCH" in
+  aarch64|arm64) ARCH_TAG=arm64 ;;
+  *) ARCH_TAG=x64 ;;
+esac
+# 优先 Node 26，其次 Node 22；支持 x64 / arm64 双运行时
+NODE_BIN=""
+NODE_RUNTIME_LIB=""
+for ver in 26 22; do
+  cand="$RUNTIME_ROOT/node${ver}-${ARCH_TAG}"
+  if [ -x "$cand/bin/node" ]; then
+    NODE_BIN="$cand/bin/node"
+    NODE_RUNTIME_LIB="$cand/lib"
+    break
+  fi
+done
+# 兼容旧目录结构
+if [ -z "$NODE_BIN" ] && [ -x "$RUNTIME_ROOT/node/bin/node" ]; then
+  NODE_BIN="$RUNTIME_ROOT/node/bin/node"
+  NODE_RUNTIME_LIB="$RUNTIME_ROOT/node/lib"
+fi
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/${TRIM_APPNAME:-legado-web}/var}"
 PID_FILE="$DATA_DIR/app.pid"
 LOG_FILE="$DATA_DIR/app.log"
 SERVER="${TRIM_APPDEST}/server/server.bundle.js"
 LOGFILE="${TRIM_TEMP_LOGFILE:-/dev/null}"
-# Node 26：磁盘编译缓存由主线程和 worker_threads 共同继承，冷启动后的模块编译明显更少。
 export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$DATA_DIR/cache/node-compile-cache}"
 export UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-16}"
-# Node 26 官方 Linux 二进制需要 libatomic；仅加载本应用私有运行库，不改系统环境。
-NODE_RUNTIME_LIB="${TRIM_APPDEST}/server/runtime/node/lib"
-if [ -d "$NODE_RUNTIME_LIB" ]; then
+# Node 26 官方 Linux 二进制需要 libatomic；每个运行时带自己的私有库目录
+if [ -n "$NODE_RUNTIME_LIB" ] && [ -d "$NODE_RUNTIME_LIB" ]; then
   export LD_LIBRARY_PATH="$NODE_RUNTIME_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 

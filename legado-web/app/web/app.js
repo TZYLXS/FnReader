@@ -95,6 +95,9 @@ const APP_VER = (document.querySelector('meta[name="app-version"]') || { content
 
 /* SPECIAL:BEGIN */
 const SPECIAL_STORE_ENABLED = true;
+function storeSettingsRow() {
+  return '<a class="row" href="#/store" style="text-decoration:none"><div class="label">应用商店<div class="desc">阅读服务端、安卓 Pro/A4、鸿蒙端、X86 端</div></div><span style="color:var(--text-2)">›</span></a>';
+}
 /* SPECIAL:END */
 const STORE_ENABLED = typeof SPECIAL_STORE_ENABLED !== 'undefined' && SPECIAL_STORE_ENABLED;
 
@@ -3316,7 +3319,8 @@ async function renderStore() {
     <div class="section">
       <h3>阅读系列</h3>
       ${STORE_PRODUCTS.map((p) => {
-        const url = String(overrides[p.key] || p.url || '');
+        const rawUrl = String(overrides[p.key] || p.url || '');
+        const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
         return `<div class="row">
           <div class="label">${esc(p.name)}<div class="desc">${esc(p.desc)}</div></div>
           ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener" style="padding:5px 10px;font-size:12px;text-decoration:none">下载</a>` : '<span style="color:var(--text-2);font-size:12px">联系开发者获取</span>'}
@@ -3550,7 +3554,7 @@ async function renderSettings() {
       </div>
       <div class="section">
         <h3>关于</h3>
-        ${STORE_ENABLED ? '<a class="row" href="#/store" style="text-decoration:none"><div class="label">应用商店<div class="desc">阅读服务端、安卓 Pro/A4、鸿蒙端、X86 端</div></div><span style="color:var(--text-2)">›</span></a>' : ''}
+        ${typeof storeSettingsRow !== 'undefined' ? storeSettingsRow() : ''}
         <div class="row" id="open-help" style="cursor:pointer"><div class="label">使用帮助<div class="desc">各版块功能与常用操作</div></div><span style="color:var(--text-2)">›</span></div>
         <div class="row" id="open-log" style="cursor:pointer"><div class="label">更新日志<div class="desc" id="log-row-ver">查看历史版本</div></div><span style="color:var(--text-2)">›</span></div>
         <div class="row" id="open-docs" style="cursor:pointer"><div class="label">软件协议总线说明<div class="desc">随包文档</div></div><span style="color:var(--text-2)">›</span></div>
