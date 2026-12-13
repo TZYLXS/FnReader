@@ -1,5 +1,5 @@
 appname=legado-web
-version=5.1.0
+version=5.1.1
 display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=5.1.0：X86 与 ARM64/X86 共存包，内置 Node22/26 双运行时；送审版同签名
+changelog=5.1.1：修正 Node22 兜底启动，自动加 --experimental-sqlite；Node26 仍为默认且不加实验参数

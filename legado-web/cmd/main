@@ -67,7 +67,11 @@ do_start() {
   export TRIM_APPNAME TRIM_APPDEST TRIM_PKGVAR TRIM_SERVICE_PORT
   cd "$TRIM_APPDEST" || return 1
 
-  nohup "$NODE_BIN" "$SERVER" >> "$LOG_FILE" 2>&1 &
+  # Node 22 需要 --experimental-sqlite；Node 26 已稳定，不需要也不应传
+  NODE_MAJOR=$("$NODE_BIN" -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 26)
+  NODE_FLAGS=""
+  if [ "$NODE_MAJOR" -lt 23 ]; then NODE_FLAGS="--experimental-sqlite"; fi
+  nohup "$NODE_BIN" $NODE_FLAGS "$SERVER" >> "$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"
   sleep 1
 
