@@ -1,8 +1,31 @@
 # FnReader：把 Legado 书源生态移植到飞牛 fnOS 的 Web 阅读器
 
-**摘要**　Legado（阅读）是 Android 上最完整的开源阅读器，它的价值不在界面，而在积累下来的数千条社区书源规则。但这套规则只能在 Android 客户端里执行，桌面上没有等价实现，飞牛 fnOS 这类 NAS 系统更无从使用。本文把 Legado 的书源能力重做成一个跑在 NAS 上的 Web 应用：服务端用 Node.js 重新实现规则引擎（CSS、XPath、JSONPath、正则、`@` 选择器链、索引语法、`@js:` 沙箱），客户端是零构建步骤的原生 JS 单页应用，整体按飞牛 FPK 应用格式打包，通过系统统一网关暴露。移植过程中真正花时间的不是把规则跑通，而是三类摩擦：一是 Legado 规则里的 PCRE 写法与 JavaScript 正则的语义差异，二是书源站点普遍存在的「最新章节」与「完整目录」两套结构，三是 fnOS 平台自身的约束——覆盖安装不生效、WebView 缓存旧页面、应用没有系统安装权限。全文记录了这些问题的现象、定位依据与处理方式。当前版本 4.0.21（2026-12-01），安装包约 57 MB（内置 Node v22.12 运行时），端到端测试 35 条断言全绿，实测导入书源 1062 条，缓存命中的翻页约 20 ms，整本导出 TXT 单本 860 KB。
+**摘要**　Legado（阅读）是 Android 上最完整的开源阅读器，它的价值不在界面，而在积累下来的数千条社区书源规则。但这套规则只能在 Android 客户端里执行，桌面上没有等价实现，飞牛 fnOS 这类 NAS 系统更无从使用。本文把 Legado 的书源能力重做成一个跑在 NAS 上的 Web 应用：服务端用 Node.js 重新实现规则引擎（CSS、XPath、JSONPath、正则、`@` 选择器链、索引语法、`@js:` 沙箱），客户端是零构建步骤的原生 JS 单页应用，整体按飞牛 FPK 应用格式打包，通过系统统一网关暴露。移植过程中真正花时间的不是把规则跑通，而是三类摩擦：一是 Legado 规则里的 PCRE 写法与 JavaScript 正则的语义差异，二是书源站点普遍存在的「最新章节」与「完整目录」两套结构，三是 fnOS 平台自身的约束——覆盖安装不生效、WebView 缓存旧页面、应用没有系统安装权限。全文记录了这些问题的现象、定位依据与处理方式。当前版本 5.1.1（2026-12-14），提供 X86 送审、X86 特供、ARM64/X86 共存三种 FPK（103–192 MB，内置 Node 22/26 双运行时）及 deb 独立包，端到端测试 35 条断言全绿，实测导入书源 1062 条，缓存命中的翻页约 20 ms，整本导出 TXT 单本 860 KB。
 
 **关键词**　Legado 书源；规则引擎；飞牛 fnOS；FPK；WebDAV；Node.js
+
+---
+
+## 0 下载与安装
+
+**FPK（fnOS 应用中心 / 手动安装）**
+
+| 用途 | 文件 | 平台 | 说明 |
+| --- | --- | --- | --- |
+| X86 送审 | `legado-web-x86-review.fpk` | x86 | 无应用商店 UI、无更新日志 |
+| X86 特供 | `legado-web-x86-special.fpk` | x86 | 含应用商店与客户端缓存 |
+| ARM64/X86 共存 | `legado-web-all.fpk` | all | 四套 Node 运行时，按 CPU 选择 |
+
+**deb（Debian / Ubuntu / fnOS 等）**
+
+```bash
+sudo dpkg -i legado-web_5.1.1_amd64.deb   # 或 arm64
+sudo systemctl status legado-web
+```
+
+deb 安装到 `/opt/legado-web`，数据在 `/var/lib/legado-web`，服务名 `legado-web`，端口 1122；不要与 FPK 版同时安装。
+
+下载与校验值见 [GitHub Releases](https://github.com/TZYLXS/FnReader/releases)。
 
 ---
 
@@ -23,11 +46,11 @@ NAS 用户的实际诉求很朴素：不想为了看小说再开一台设备。�
 | 项 | 取值 |
 | --- | --- |
 | 宿主 | 飞牛 fnOS（Debian 系），应用以 `legado` 用户运行 |
-| 运行时 | `nodejs_v22`（平台依赖应用，安装时自动拉起）|
+| 运行时 | 内置 Node 22 + Node 26（x64 / arm64 按 `uname -m` 选择）|
 | 入口 | 统一网关 `/app/legado-web/`，同时监听 `:1122` 与 `app.sock` |
 | 数据目录 | `/vol2/@appdata/legado-web`（升级保留）|
-| 包格式 | FPK（`manifest` + `config/privilege` + `cmd/main` + `app/`）|
-| 产物大小 | 约 57 MB（含前端、服务端 bundle、内置 Node v22.12 运行时与更新日志）|
+| 包格式 | FPK（`manifest` + `config/privilege` + `cmd/main` + `app/`）或 deb |
+| 产物大小 | X86 103 MB / 共存 192 MB（含前端、服务端 bundle、Node 22/26 运行时）|
 
 ### 2.2 分层
 
@@ -151,7 +174,7 @@ RSS / Atom 条目可一键「加入书架」，同一订阅永远映射到同一
 
 ### 6.1 FPK 打包
 
-`tools/build-fpk.sh` 做四件事：esbuild 把服务端打成单文件 bundle → 组装 `build/legado-web/` → 校验关键文件 → `fnpack build` 产出约 57 MB 安装包（含内置 Node 运行时）。更新日志随后打进 `app/web/docs/changelog.txt`，应用内「更新日志」弹窗直接读这个文件。
+`tools/build-fpk.sh` 做四件事：esbuild 把服务端打成单文件 bundle → 组装 `build/legado-web/` → 校验关键文件 → `fnpack build` 产出 103–192 MB 安装包（含 Node 22/26 运行时）。更新日志随后打进 `app/web/docs/changelog.txt`，应用内「更新日志」弹窗直接读这个文件。
 
 ### 6.2 缓存与版本自愈
 
@@ -199,7 +222,7 @@ WebDAV 让 Legado 的「备份与恢复 → WebDAV」直接指向 NAS；书源�
 
 | 指标 | 实测值 |
 | --- | --- |
-| 安装包 | 约 57 MB（内置 Node v22.12） |
+| 安装包 | X86 103 MB / 共存 192 MB（Node 22/26） |
 | 书源导入 | 1062 条（历史最大 1146 条）|
 | 单章翻页 | 约 20 ms（缓存命中）|
 | 搜索（3 源）| 164 本，其中 3 源命中缓存 |
@@ -215,7 +238,9 @@ WebDAV 让 Legado 的「备份与恢复 → WebDAV」直接指向 NAS；书源�
 2. **目录可能不完整**：若站点既无「全部章节」链接、也无 `index.html`，且规则只匹配最新章节区块，则无法补全——此时应换源；
 3. **无法原地覆盖安装**：`appcenter-cli install-fpk` 对已安装应用不替换文件，升级必须 `uninstall → install`（数据目录保留）；
 4. **下载源受网络影响**：release 资源依赖镜像回退，镜像失效时需手动下载；
-5. **反爬与 WebView 规则**：依赖 WebView 执行的规则无法在服务端还原，这类书源会被跳过。
+5. **反爬与 WebView 规则**：依赖 WebView 执行的规则无法在服务端还原，这类书源会被跳过；
+6. **ARM 包未在真实 aarch64 设备验证**：运行时选择逻辑已实现，但当前测试机为 x86_64；
+7. **送审包的 server bundle 仍含特供路由**：web 侧已剥离，server 侧干净 bundle 待工具链恢复后重打。
 
 ---
 
@@ -255,7 +280,7 @@ legado-web/            FPK 工程
 └── app/server/src/    服务端 12 个模块
 tools/                 build-fpk.sh / publish.sh / release.py / deploy.sh / backup.sh
 docs/                  使用说明、更新日志、AI 构建指南、手机 API、WebDAV
-dist/                  发布产物与示例书源
+dist/                  发布产物（FPK / deb）与示例书源
 test/                  e2e.js、mock-site.js、preview.js
 ```
 
