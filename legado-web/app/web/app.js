@@ -256,6 +256,7 @@ async function router() {
   else if (path === '/search') rendered = renderSearch();
   else if (path === '/sources') rendered = renderSources();
   else if (path === '/settings') rendered = renderSettings();
+  else if (path === '/toc') rendered = renderTocTasks();
   else if (path === '/daily') rendered = renderDaily();
   else if (path === '/bus') rendered = renderBus();
   else if (path === '/detail') rendered = renderDetail();
@@ -297,7 +298,7 @@ async function loadBooks() {
 
 async function renderShelf() {
   view.innerHTML = `
-    <header class="topbar"><h1>书架</h1><button class="btn ghost" id="refresh-all">刷新目录</button></header>
+    <header class="topbar"><h1>书架</h1>${state.config.theme === 'kindle' ? '<a class="btn ghost" href="#/toc" style="text-decoration:none">缓存任务</a>' : ''}<button class="btn ghost" id="refresh-all">刷新目录</button></header>
     <div id="shelf-body"><div class="empty"><div class="big">📚</div>正在加载…</div></div>`;
   const body = $('#shelf-body');
   $('#refresh-all').onclick = refreshAllTocs;
@@ -362,7 +363,7 @@ async function renderShelf() {
                 </svg>
               </button>
             </form>
-            <div class="amz-toplinks"><a href="#/settings">设置</a><a href="#/sources">书源</a></div>
+            <div class="amz-toplinks"><a href="#/settings">设置</a><a href="#/toc">缓存任务</a><a href="#/sources">书源</a></div>
           </div>
           <nav class="amz-catnav" id="amz-nav">
             <button class="amz-chip on" data-f="all">全部</button>
@@ -370,6 +371,7 @@ async function renderShelf() {
             <button class="amz-chip" data-f="unread">未读 ${books.length - reading.length}</button>
             <button class="amz-chip" data-f="local">本地电子书</button>
             <a class="amz-chip amz-chip-link" href="#/settings">设置</a>
+            <a class="amz-chip amz-chip-link" href="#/toc">缓存任务</a>
             <span class="amz-cat-ind" id="amz-ind" aria-hidden="true"></span>
           </nav>
         </header>
@@ -947,6 +949,51 @@ async function renderDaily() {
   }
 
   await load(false);
+}
+
+/* 缓存任务列表：放在设置后面，查看正在跑/已完成的 TOC 缓存任务 */
+async function renderTocTasks() {
+  view.innerHTML = `
+    <header class="topbar"><button class="icon-btn" id="toc-back">‹</button><h1>缓存任务</h1>
+      <button class="btn" id="toc-refresh" style="padding:5px 10px;font-size:12px">刷新</button>
+    </header>
+    <div class="progress-line" id="toc-hint">正在加载…</div>
+    <div id="toc-task-list" class="list"><div class="empty"><span class="spinner"></span> 加载中…</div></div>`;
+  const back = $('#toc-back');
+  if (back) back.onclick = () => (location.hash = '#/settings');
+  const refresh = $('#toc-refresh');
+  if (refresh) refresh.onclick = () => loadTocTasks();
+  await loadTocTasks();
+}
+
+async function loadTocTasks() {
+  const box = $('#toc-task-list');
+  const hint = $('#toc-hint');
+  try {
+    const d = await api('/toc/tasks');
+    const tasks = d.tasks || [];
+    if (hint) hint.textContent = `共 ${tasks.length} 条，进行中 ${d.running || 0} 条`;
+    if (!tasks.length) {
+      box.innerHTML = '<div class="empty">暂无缓存任务</div>';
+      return;
+    }
+    box.innerHTML = tasks
+      .map((t) => {
+        const running = t.status === 'running';
+        const when = t.tocAt ? new Date(t.tocAt).toLocaleString() : '';
+        return `<a class="row" href="#/read?url=${encodeURIComponent(t.bookUrl)}" style="text-decoration:none">
+          <div class="label" style="min-width:0">
+            <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.name || t.bookUrl)}</div>
+            <div class="desc">${esc(t.origin || '')} · ${t.total || 0} 章 · ${esc(t.via || '')} ${when ? '· ' + when : ''}${t.device ? ' · ' + esc(t.device) : ''}</div>
+          </div>
+          <span style="flex:0 0 auto;font-size:12px;padding:2px 8px;border-radius:10px;background:${running ? 'var(--accent,#0a84ff)' : 'var(--bg-2,#eee)'};color:${running ? '#fff' : 'var(--text-2,#666)'}">${running ? '进行中' : '已完成'}</span>
+        </a>`;
+      })
+      .join('');
+  } catch (e) {
+    if (hint) hint.textContent = '加载失败';
+    box.innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
+  }
 }
 
 async function renderBus() {

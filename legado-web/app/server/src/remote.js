@@ -354,7 +354,10 @@ function pending(limit = 5, deviceId = '') {
     if (Object.prototype.hasOwnProperty.call(usedByClass, k)) usedByClass[k]++;
   }
   dev.inflight = realInflight;
-  const classes = weights.eligibleClasses(dev, weights.hasHighOnline([...devices.values()].filter(online)));
+  const onlineDevs = [...devices.values()].filter(online);
+  // 调度优先级：X86 在线时不把任务派给 Android，Android 仅作离线兜底
+  if (weights.isAndroidDevice(dev) && weights.hasX86Online(onlineDevs)) return [];
+  const classes = weights.eligibleClasses(dev, weights.hasHighOnline(onlineDevs));
   const alloc = weights.slotsByClass(dev, classes);
   const totalLeft = Math.max(0, alloc.total - realInflight);
   if (!totalLeft) return [];

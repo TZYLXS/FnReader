@@ -350,6 +350,23 @@ function sortJobs(jobs, device, classes, now) {
 }
 
 /** 在线设备里有没有高分设备（用于决定是否放开全部任务类） */
+/** 设备类型：x86 桌面 / Android / 其他 */
+function deviceKind(dev) {
+  return safe(() => {
+    if (!dev) return 'other';
+    const s = `${dev.name || ''} ${dev.model || ''} ${dev.version || ''}`.toLowerCase();
+    if (/windows|win-|desktop|x86|x64|macos|linux/.test(s)) return 'x86';
+    if (/android|huawei|xiaomi|redmi|oppo|vivo|samsung|sm-|pixel|rockchip|kindle|boox|ele-|22041216|mido/.test(s)) return 'android';
+    return 'other';
+  }, 'other');
+}
+
+function isAndroidDevice(dev) { return deviceKind(dev) === 'android'; }
+
+function hasX86Online(devices) {
+  return safe(() => (Array.isArray(devices) ? devices : []).some((d) => d && deviceKind(d) === 'x86'), false);
+}
+
 function hasHighOnline(devices) {
   return safe(
     () => (Array.isArray(devices) ? devices : []).some((d) => d && !d.debug && (Number(d.score) || 0) >= HIGH_SCORE),
@@ -395,6 +412,9 @@ module.exports = {
   sortJobs,
   priorityOf,
   hasHighOnline,
+  deviceKind,
+  isAndroidDevice,
+  hasX86Online,
   summarize,
   isHigh,
   safe,

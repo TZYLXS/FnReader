@@ -1,5 +1,5 @@
 appname=legado-web
-version=5.1.3
+version=5.2.0
 display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=5.1.3：客户端 APK 增加服务端定时刷新，默认每 6 小时检查 GitHub 最新版，版本变化自动重缓存（CLIENT_APK_REFRESH_HOURS 可调）
+changelog=5.2：累计更新：路径安全加固、Node22/26 双运行时、客户端 APK 定时缓存、软总线优先 X86、缓存任务页与 Kindle 主题入口、底部导航 5 项修复

@@ -6070,6 +6070,29 @@ function removeOldCover(oldUrl, newUrl) {
     }
   }
 
+  if (p === '/api/toc/tasks' && method === 'GET') {
+    const devName = new Map(remote.listDevices().map((d) => [d.id, d.name]));
+    const tasks = [];
+    for (const b of store.books) {
+      const job = remote.findJob('toc', b.bookUrl);
+      const chapters = Array.isArray(b.chapters) ? b.chapters.length : 0;
+      if (!job && !chapters && !b.tocAt) continue;
+      tasks.push({
+        bookUrl: b.bookUrl,
+        name: b.name || '',
+        origin: b.origin || '',
+        total: chapters || Number(b.totalChapterNum) || 0,
+        tocAt: Number(b.tocAt) || 0,
+        via: b.tocVia || '',
+        status: job ? 'running' : 'done',
+        device: job && job.lockedBy ? (devName.get(job.lockedBy) || job.lockedBy) : '',
+        jobId: job ? job.id : '',
+      });
+    }
+    tasks.sort((a, b) => (b.status === 'running') - (a.status === 'running') || b.tocAt - a.tocAt);
+    return json(res, 200, { tasks: tasks.slice(0, 200), running: tasks.filter((t) => t.status === 'running').length });
+  }
+
   if (p === '/api/content' && method === 'GET') {
     const bookUrl = searchParams.get('url');
     const index = Number(searchParams.get('index') || 0);
