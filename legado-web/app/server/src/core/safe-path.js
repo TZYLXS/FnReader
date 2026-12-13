@@ -6,10 +6,20 @@ const dns = require('node:dns').promises;
 const net = require('node:net');
 
 function realOrResolve(p) {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
+  // 叶子不存在时，回溯到最近的已存在祖先做 realpath，再拼回缺失段；
+  // 否则 `<root>/link/new.txt` 会绕过符号链接检查。
+  let cur = path.resolve(p);
+  const tail = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
   }
 }
 

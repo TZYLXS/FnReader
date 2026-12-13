@@ -58,7 +58,7 @@ const { dedupeBooks } = require('./dedupe');
 const { dedupeCache, findExistingDir } = require('./cacheclean');
 const { mergeCache, writeAtomic } = require('./cachemerge');
 const tombstone = require('./tombstone');
-const { isInsideDir } = require('./core/safe-path');
+const { isInsideDir, realOrResolve } = require('./core/safe-path');
 const { normalizeChapterList } = require('./chapter-order');
 const pyengine = require('./pyengine');
 const metaenrich = require('./metaenrich');
@@ -1592,7 +1592,8 @@ function accessGate(req, url, pathname) {
     } catch { return { ok: false, status: 403, error: 'Origin 非法' }; }
   }
   if (byToken || byCookie) return { ok: true };
-  if (mode === 'lan' && isPrivateClient(req)) return { ok: true };
+  // 局域网免登录只放开读；写操作仍必须带令牌/登录 cookie
+  if (mode === 'lan' && isPrivateClient(req) && !mutating) return { ok: true };
   return { ok: false, status: 401, error: mode === 'wan' ? '需要登录或令牌' : '仅允许局域网访问' };
 }
 
@@ -3560,15 +3561,8 @@ function busAvailable() {
 function safeUserDir(input, roots = []) {
   const raw = String(input || '').trim();
   if (!raw || !raw.startsWith('/') || /[\x00-\x1f]/.test(raw)) return '';
-  let real;
-  try {
-    real = require('node:fs').realpathSync.native ? require('node:fs').realpathSync.native(raw) : require('node:fs').realpathSync(raw);
-  } catch {
-    real = require('node:path').resolve(raw);
-  }
-  const allowedRoots = (roots || []).filter(Boolean).map((r) => {
-    try { return require('node:fs').realpathSync(r); } catch { return require('node:path').resolve(r); }
-  });
+  const real = realOrResolve(raw);
+  const allowedRoots = (roots || []).filter(Boolean).map((r) => realOrResolve(r));
   const underAllowed = allowedRoots.some((r) => real === r || real.startsWith(r.replace(/\/+$/, '') + '/'));
   // 自身数据目录/缓存目录本身就在 /volN/@appdata 下：显式允许的根优先
   if (underAllowed) return real;
@@ -3879,6 +3873,18 @@ async function route(req, res, url) {
       });
     }
 
+    // 先复制到应用控制的临时目录，避免校验后源文件被并发替换（TOCTOU）
+    let installFile = safeFile;
+    try {
+      const stageDir = path.join(store.dataDir, 'updates', '.install');
+      fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+      installFile = path.join(stageDir, 'install-' + Date.now() + '-' + process.pid + '.fpk');
+      fs.copyFileSync(safeFile, installFile);
+      fs.chmodSync(installFile, 0o600);
+      if (!isInsideDir(installFile, updatesDir)) throw new Error('临时路径异常');
+    } catch (e) {
+      return json(res, 500, { error: '准备安装包失败：' + (e.message || e) });
+    }
     // 有权限：写一个脚本，后台「停止 → 安装 → 启动」，避免应用自己被中断
     const script = '/tmp/legado-update.sh';
     fs.writeFileSync(
@@ -3888,7 +3894,7 @@ async function route(req, res, url) {
         'sleep 2',
         `sudo -n ${CLI} stop ${APPNAME} >> /tmp/legado-update.log 2>&1`,
         'sleep 3',
-        `sudo -n ${CLI} install-fpk "${file}" >> /tmp/legado-update.log 2>&1`,
+        `sudo -n ${CLI} install-fpk "${installFile}" >> /tmp/legado-update.log 2>&1`,
         'sleep 2',
         `sudo -n ${CLI} start ${APPNAME} >> /tmp/legado-update.log 2>&1`,
         '',
@@ -6284,9 +6290,10 @@ function removeOldCover(oldUrl, newUrl) {
     if (!filePath) return json(res, 404, { error: '没有这本书的下载记录' });
     let stat;
     try {
+      fs.accessSync(filePath, fs.constants.R_OK);
       stat = fs.statSync(filePath);
     } catch {
-      return json(res, 404, { error: '文件不存在，可能已被移动或删除' });
+      return json(res, 404, { error: '文件不存在或当前服务无权读取' });
     }
     const name = path.basename(filePath);
     res.writeHead(200, {

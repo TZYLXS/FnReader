@@ -57,8 +57,10 @@ function sendXml(res, status, body) {
 }
 
 function safeJoin(root, rel) {
-  const target = path.resolve(root, '.' + path.posix.normalize('/' + rel));
-  if (!target.startsWith(path.resolve(root))) return null;
+  const base = path.resolve(root);
+  const target = path.resolve(base, '.' + path.posix.normalize('/' + rel));
+  const r = path.relative(base, target);
+  if (!r || r === '..' || r.startsWith('..' + path.sep) || path.isAbsolute(r)) return null;
   return target;
 }
 
