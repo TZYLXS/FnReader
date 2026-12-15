@@ -167,6 +167,8 @@ function setDownloadDir() {
   if (!appUserCanWrite(resolved, uid)) {
     // 共享目录可能尚未授予 legado 用户访问权限；不阻断安装，回退默认目录，授权后可在网页首次引导重新选择。
     console.warn(`[install-wizard] 目录对 legado 用户不可写，回退默认目录：${resolved}`);
+    // 保留用户此前配置的自定义目录；不要回退成 appdata 默认目录覆盖它
+    if (config.downloadDir && config.downloadDir !== resolved) return;
     const defaultDir = path.join(dataDir, 'downloads');
     fs.mkdirSync(path.join(defaultDir, 'cache'), { recursive: true });
     if (canChown) {

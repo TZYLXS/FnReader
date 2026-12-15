@@ -7428,7 +7428,10 @@ function mergeFeedIntoBook(feed) {
     for (const k of ['apiToken', 'uploadToken', 'accounts', 'cookies']) delete body[k];
     for (const k of ['downloadDir', 'ebookDir']) {
       if (body && body[k]) {
-        const okDir = safeUserDir(body[k], k === 'ebookDir' ? [store.dataDir, store.config.downloadDir] : [store.dataDir]);
+        const userRoots = ['/vol1/1000', '/vol2/1000', '/vol3/1000', '/vol4/1000', '/vol1/@appshare', '/home'];
+        const okDir = safeUserDir(body[k], k === 'ebookDir'
+          ? [store.dataDir, store.config.downloadDir, store.config.ebookDir, ...userRoots].filter(Boolean)
+          : [store.dataDir, store.config.downloadDir, ...userRoots].filter(Boolean));
         if (!okDir) return json(res, 400, { error: '目录不允许：' + k });
         body[k] = okDir;
       }
