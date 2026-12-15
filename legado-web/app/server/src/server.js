@@ -47,7 +47,7 @@ const {
   getContent: localGetContent,
 } = require('./books');
 const parsePool = require('./parsepool');
-const { request, requestBinary, absoluteUrl, runWithSignal } = require('./util');
+const { request, requestBinary, absoluteUrl, runWithSignal, isChallengeResponse } = require('./util');
 const { fetchFeed } = require('./feeds');
 const { getArticle } = require('./article');
 const replaceRules = require('./replace');
@@ -278,11 +278,23 @@ function tocHashOf(chapters) {
   return require('node:crypto').createHash('sha1').update(raw).digest('hex').slice(0, 16);
 }
 
+function paragraphToText(p) {
+  if (p && typeof p === 'object') {
+    if (p.k === 'img' && p.t) return p.t;
+    return String(p.t || '').trim();
+  }
+  return String(p == null ? '' : p).trim();
+}
+
+function paragraphsToPlainText(paragraphs) {
+  return (paragraphs || []).map(paragraphToText).filter(Boolean).join('\n');
+}
+
 function paragraphsToMarkdown(paragraphs) {
   const items = (paragraphs || [])
     .map((p) => {
       if (p && typeof p === 'object' && p.k === 'img' && p.t) return `![原页](${p.t})`;
-      return String(typeof p === 'string' ? p : (p && p.t) || '').trim();
+      return paragraphToText(p);
     })
     .filter(Boolean);
   const tight = (t) => /^\s*(```|>|([-*+]|\d+\.)\s)/.test(String(t || ''));
@@ -338,6 +350,7 @@ async function loadChapterContent(book, index) {
       /* 读盘失败就继续走网络 */
     }
   }
+  let remotePreflightTried = false;
   if (book.viaPhone) {
     // 手机解析过的章节落过盘，就不必再问手机
     const hit = readPhoneCache(book.bookUrl, index, 'content');
@@ -345,6 +358,7 @@ async function loadChapterContent(book, index) {
       cacheSet(key, hit.paragraphs);
       return { paragraphs: cleanParagraphs(hit.paragraphs), cached: true, via: 'phone-cache' };
     }
+    remotePreflightTried = true;
     const paragraphs = await remoteContent(book, chapter).catch(() => null);
     if (paragraphs && paragraphs.length) {
       cacheSet(key, paragraphs);
@@ -369,10 +383,30 @@ async function loadChapterContent(book, index) {
     const paragraphs = await inflight.get(key);
     return { paragraphs: cleanParagraphs(paragraphs), cached: true };
   }
+  const source = resolveSource(book);
+  // 显式开启“优先独立引擎”后，未命中本地缓存的网文章节先交给 fnParse/手机引擎；
+  // 本地电子书（无书源且非手机同步书）仍走本机 TXT/EPUB 链路，避免无意义地占用软总线。
+  if (
+    !remotePreflightTried &&
+    remoteFirstEnabled() &&
+    (book.viaPhone || !!source)
+  ) {
+    remotePreflightTried = true;
+    const remoteRaw = await remoteContent(book, chapter).catch(() => null);
+    if (remoteRaw && Array.isArray(remoteRaw) && remoteRaw.length) {
+      const remoteParas = cleanParagraphs(remoteRaw);
+      if (!contentLooksJunk(remoteParas)) {
+        cacheSet(key, remoteParas);
+        diskCache.set(key, { paragraphs: remoteParas, title: chapter.title });
+        writePhoneCache(book.bookUrl, index, 'content', { paragraphs: remoteParas, title: chapter.title, at: Date.now() });
+        bumpUsage('phoneContent');
+        return { paragraphs: remoteParas, cached: false, via: 'remote-engine' };
+      }
+    }
+  }
   // 只有“手机专属书”或本机确实没有书源时才手机优先；
   // 其余书本地优先，避免所有章节都去挤软总线队列（软件总线应只做兜底）
-  const source = resolveSource(book);
-  if ((book.viaPhone || !source) && busAvailable()) {
+  if (!remotePreflightTried && (book.viaPhone || !source) && busAvailable()) {
     const paras = await remoteContent(book, chapter).catch(() => null);
     if (paras && paras.length) {
       const cleaned = cleanParagraphs(paras);
@@ -408,8 +442,8 @@ async function loadChapterContent(book, index) {
     try {
       paragraphs = await promise;
     } catch (localErr) {
-      // 本地解析报错（反爬/403/站点改版）时，若手机在线就交给手机重试一次
-      if (busAvailable()) {
+      // 本地解析报错（反爬/403/站点改版）时，若手机在线且本轮还没请求过引擎，就交给手机重试一次
+      if (!remotePreflightTried && busAvailable()) {
         const remote = await remoteContent(book, chapter).catch(() => null);
         if (remote && remote.length) {
           const cleanedRemote = cleanParagraphs(remote);
@@ -436,7 +470,7 @@ async function loadChapterContent(book, index) {
       } catch { /* 保持原结果 */ }
     }
     // 反爬占位页（“退出阅读模式 / 章节缺失”等）不能当正文缓存，优先交给手机重解析。
-    if (contentLooksJunk(paragraphs) && busAvailable()) {
+    if (!remotePreflightTried && contentLooksJunk(paragraphs) && busAvailable()) {
       const remote = await remoteContent(book, chapter).catch(() => null);
       if (remote && remote.length) {
         const cleanedRemote = cleanParagraphs(remote);
@@ -881,6 +915,22 @@ async function handleSearchSSE(req, res, params) {
       const i = cursor++;
       if (i >= sources.length) return;
       const source = sources[i];
+      const explicitRetry = params.get('remote') === '1' || params.get('force') === '1';
+      const blockedLeft = challengeRemainingMs(source);
+      if (blockedLeft && !explicitRetry) {
+        doneCount++;
+        send({
+          type: 'source-done',
+          source: source.bookSourceName,
+          id: source.bookSourceUrl,
+          count: 0,
+          skipped: 'challenge',
+          retryAfterMs: blockedLeft,
+          done: doneCount,
+          total: sources.length,
+        });
+        continue;
+      }
       const startedAt = Date.now();
       send({ type: 'source-start', source: source.bookSourceName, id: source.bookSourceUrl });
 
@@ -888,7 +938,7 @@ async function handleSearchSSE(req, res, params) {
 
       // 加密/JS 书源（parsePool 判定需要离线解析）优先交给手机：手机端能过反爬、带登录态。
       // 手机无结果或失败再回退本机，并显式记日志，不再静默跳过。
-      const needsPhone = parsePool.shouldOffload(source) || params.get('remote') === '1';
+      const needsPhone = parsePool.shouldOffload(source) || params.get('remote') === '1' || remoteFirstEnabled();
       if (needsPhone && !busAvailable() && !closed) {
         send({ type: 'log', message: `无在线设备，本机解析（${source.bookSourceName}）` });
       }
@@ -918,8 +968,46 @@ async function handleSearchSSE(req, res, params) {
             });
             continue;
           }
+          if (isChallengeError(r)) {
+            markSourceChallenge(source, r.error || r.data);
+            doneCount++;
+            if (!closed) {
+              send({ type: 'log', message: `外置引擎确认书源被验证/拦截，跳过其它解析端（${source.bookSourceName}）` });
+              send({
+                type: 'source-done',
+                source: source.bookSourceName,
+                id: source.bookSourceUrl,
+                count: 0,
+                blocked: 'challenge',
+                via: 'phone',
+                ms: Date.now() - startedAt,
+                done: doneCount,
+                total: sources.length,
+              });
+            }
+            continue;
+          }
           if (!closed) send({ type: 'log', message: `手机解析无结果（${source.bookSourceName}），回退本机` });
         } catch (e) {
+          if (isChallengeError(e)) {
+            markSourceChallenge(source, e.message);
+            doneCount++;
+            if (!closed) {
+              send({ type: 'log', message: `外置引擎遇到验证/拦截，跳过本机兜底（${source.bookSourceName}）` });
+              send({
+                type: 'source-done',
+                source: source.bookSourceName,
+                id: source.bookSourceUrl,
+                count: 0,
+                blocked: 'challenge',
+                via: 'phone',
+                ms: Date.now() - startedAt,
+                done: doneCount,
+                total: sources.length,
+              });
+            }
+            continue;
+          }
           if (!closed) send({ type: 'log', message: `手机解析失败（${source.bookSourceName}）：${e.message}` });
         }
       }
@@ -945,6 +1033,23 @@ async function handleSearchSSE(req, res, params) {
             continue;
           }
         } catch (e) {
+          if (isChallengeError(e)) {
+            markSourceChallenge(source, e.message);
+            doneCount++;
+            send({ type: 'log', message: `Python 引擎确认书源被验证/拦截，跳过后续解析（${source.bookSourceName}）` });
+            send({
+              type: 'source-done',
+              source: source.bookSourceName,
+              id: source.bookSourceUrl,
+              count: 0,
+              blocked: 'challenge',
+              via: 'python',
+              ms: Date.now() - startedAt,
+              done: doneCount,
+              total: sources.length,
+            });
+            continue;
+          }
           send({ type: 'log', message: `python 引擎失败（${source.bookSourceName}）：${e.message}` });
         }
       }
@@ -971,12 +1076,25 @@ async function handleSearchSSE(req, res, params) {
           cachedTotal: cachedSources,
         });
       } catch (e) {
-        if (!closed) send({ type: 'log', message: `本机解析失败（${source.bookSourceName}）：${e.message}` });
-        // 本机解析失败：还没有结果时才交给手机，且最多 3 个源，避免每个源都等手机 15s
-        if (!closed && found === 0 && (params.get('remote') === '1' || (busAvailable() && phoneFallbacks < 3))) {
+        const challengeBlocked = isChallengeError(e);
+        if (challengeBlocked) markSourceChallenge(source, e.message);
+        if (!closed) {
+          send({
+            type: 'log',
+            message: challengeBlocked
+              ? `本机解析确认书源被验证/拦截，不再回退外置引擎（${source.bookSourceName}）`
+              : `本机解析失败（${source.bookSourceName}）：${e.message}`,
+          });
+        }
+        // 本机普通失败：还没有结果时才交给手机，且最多 3 个源，避免每个源都等手机 15s；
+        // 已确认是 Cloudflare/风控页时不互相兜底，避免两端都空等。
+        if (!challengeBlocked && !closed && found === 0 && (params.get('remote') === '1' || (busAvailable() && phoneFallbacks < 3))) {
           phoneFallbacks++;
           const phoneMs = Math.max(5000, Math.min(15000, deadline - Date.now()));
           const r = await phoneSearch(source.bookSourceUrl, key, phoneMs);
+          if (!challengeBlocked && isChallengeError(r)) {
+            markSourceChallenge(source, r.error || r.data);
+          }
           if (!closed && r.ok && r.data && Array.isArray(r.data.books) && r.data.books.length) {
             const fromPhone = rankSearchBooks(r.data.books.map((b) => ({ ...b, viaPhone: true, origin: b.origin || source.bookSourceUrl })), key);
             found += fromPhone.length;
@@ -1000,6 +1118,7 @@ async function handleSearchSSE(req, res, params) {
             type: 'source-done',
             source: source.bookSourceName,
             error: String(e.message || e),
+            blocked: challengeBlocked ? 'challenge' : undefined,
             ms: Date.now() - startedAt,
             done: doneCount,
             total: sources.length,
@@ -1136,6 +1255,23 @@ function writeJSON(file, data) {
  * 安装或更新后是否需要让用户确认缓存保存位置。
  * 记录确认过的版本：版本变了（更新过）或从未确认过 → 需要确认。
  */
+function setupCandidateDirs() {
+  const dirs = allowedDownloadDirs();
+  const add = (p, label) => {
+    if (!p || dirs.some((d) => d.path === p)) return;
+    try {
+      if (fs.statSync(p).isDirectory()) dirs.push({ label: label || p.split('/').filter(Boolean).pop(), path: p });
+    } catch { /* skip */ }
+  };
+  for (const root of ['/vol1/1000', '/vol2/1000', '/vol3/1000', '/vol4/1000', '/vol1/@appshare', '/home']) {
+    add(root);
+    let names = [];
+    try { names = fs.readdirSync(root).slice(0, 60); } catch { continue; }
+    for (const name of names) add(path.join(root, name), name);
+  }
+  return dirs;
+}
+
 function setupState() {
   const confirmed = String(store.config.setupVersion || '');
   const cacheDir = resolveDownloadDir();
@@ -1145,7 +1281,7 @@ function setupState() {
     confirmedVersion: confirmed,
     cacheDir,
     cachePath: path.join(cacheDir, 'cache'),
-    dirs: allowedDownloadDirs(),
+    dirs: setupCandidateDirs(),
   };
 }
 
@@ -3549,11 +3685,56 @@ function bumpUsage(k) {
   }
 }
 
+// 书源触发 Cloudflare/JS/风控页后，短时间内本机与外置引擎都不再反复重试该源。
+const CHALLENGE_SKIP_MS = 30 * 60 * 1000;
+const challengeSkippedSources = new Map();
+function challengeSourceKey(source) {
+  if (!source) return '';
+  if (typeof source === 'string') return source;
+  return sourceId(source) || source.bookSourceUrl || source.url || '';
+}
+function isChallengeError(value) {
+  if (!value) return false;
+  if (value.code === 'SOURCE_CHALLENGE') return true;
+  // 仅有 403 时仍要求文本带验证/风控特征，避免把普通鉴权失败全部冷却。
+  const text =
+    typeof value === 'string'
+      ? value
+      : [value.message, value.error, value.body, value.data ? JSON.stringify(value.data) : ''].join('\n');
+  return isChallengeResponse(value.status || value.statusCode || 0, text);
+}
+function markSourceChallenge(source, detail) {
+  const key = challengeSourceKey(source);
+  if (!key) return;
+  const until = Date.now() + CHALLENGE_SKIP_MS;
+  challengeSkippedSources.set(key, until);
+  console.warn(`[legado-web] 书源被验证/风控拦截，${CHALLENGE_SKIP_MS / 60000} 分钟内自动跳过：${key}`, detail || '');
+  if (challengeSkippedSources.size > 2000) {
+    const now = Date.now();
+    for (const [k, v] of challengeSkippedSources) if (v <= now) challengeSkippedSources.delete(k);
+  }
+}
+function challengeRemainingMs(source) {
+  const key = challengeSourceKey(source);
+  if (!key || !challengeSkippedSources.has(key)) return 0;
+  const left = challengeSkippedSources.get(key) - Date.now();
+  if (left <= 0) {
+    challengeSkippedSources.delete(key);
+    return 0;
+  }
+  return left;
+}
+
 /** 是否有在线的解析设备（软总线） */
 function busAvailable() {
   // 调试设备不参与生产解析：只有在线的真实设备才算「可派发」，
   // 否则搜索会以为手机可用，每个 JS 源都白等 12s（曾导致全量搜索 45s 只跑几十个源）。
   return remote.listDevices().some((d) => d.online && d.enabled !== false && !d.debug);
+}
+
+/** 用户开启「优先远程解析」且当前有在线引擎时，搜索/正文等链路优先走软总线。 */
+function remoteFirstEnabled() {
+  return store.config.preferRemote === true && busAvailable();
 }
 
 /** 封面地址归一化：任何 host/端口下的 /api/covers/<file> 都收成站内相对路径；外部 URL 原样保留 */
@@ -3693,7 +3874,8 @@ function buildLegadoBookSource(base, token) {
       chapterUrl: '$.url',
     },
     ruleContent: {
-      content: '$.paragraphs[*]',
+      // 直接读取服务端拼好的正文字符串；$.paragraphs[*] 在部分 Legado 版本里不会按段落拼接。
+      content: '$.content',
     },
     weight: 1,
     customOrder: 100,
@@ -3981,6 +4163,8 @@ async function route(req, res, url) {
       const data = ebookRender.content(store.dataDir, localSha, index);
       if (data) {
         const total = (book.chapters && book.chapters.length) || (ebookRender.toc(store.dataDir, localSha) || {}).chapters?.length || 0;
+        const markdown = Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : String(data.markdown || '');
+        const content = Array.isArray(data.paragraphs) ? paragraphsToPlainText(data.paragraphs) : markdown;
         return json(res, 200, {
           bookUrl: book.bookUrl,
           title: data.title || (book.chapters && book.chapters[index] ? book.chapters[index].title : ''),
@@ -3989,7 +4173,8 @@ async function route(req, res, url) {
           prev: index > 0 && book.chapters && book.chapters[index - 1] ? book.chapters[index - 1].title : '',
           next: book.chapters && book.chapters[index + 1] ? book.chapters[index + 1].title : '',
           paragraphs: data.paragraphs || [],
-          markdown: Array.isArray(data.paragraphs) ? paragraphsToMarkdown(data.paragraphs) : '',
+          content,
+          markdown,
           via: book.localMd ? 'local-md' : 'local-ebook',
         });
       }
@@ -4013,6 +4198,8 @@ async function route(req, res, url) {
       prefetchChapter(book, index + 1);
       // 客户端同样需要净化（替换/屏蔽规则）
       const cleaned = applyReplaceRules(book, chapter, result.paragraphs);
+      const markdown = paragraphsToMarkdown(cleaned.paragraphs);
+      const content = paragraphsToPlainText(cleaned.paragraphs);
       return json(res, 200, {
         bookUrl: book.bookUrl,
         title: cleaned.title,
@@ -4021,10 +4208,19 @@ async function route(req, res, url) {
         prev: index > 0 ? book.chapters[index - 1].title : '',
         next: index + 1 < book.chapters.length ? book.chapters[index + 1].title : '',
         paragraphs: cleaned.paragraphs,
-        markdown: paragraphsToMarkdown(cleaned.paragraphs),
+        content,
+        markdown,
         cached: result.cached,
+        via: result.via || '',
       });
     } catch (e) {
+      console.warn('[mobile-content] 获取正文失败', JSON.stringify({
+        index,
+        bookUrl: book.bookUrl,
+        origin: book.origin || '',
+        chapterUrl: book.chapters[index] && book.chapters[index].url || '',
+        error: String(e && e.message || e),
+      }));
       return json(res, 502, { error: String(e.message || e) });
     }
   }
@@ -6234,6 +6430,13 @@ function removeOldCover(oldUrl, newUrl) {
       result = await loadChapterContent(book, index);
     } catch (e) {
       const msg = String(e.message || e);
+      console.warn('[web-content] 获取正文失败', JSON.stringify({
+        index,
+        bookUrl: book.bookUrl,
+        origin: book.origin || '',
+        chapterUrl: book.chapters[index] && book.chapters[index].url || '',
+        error: msg,
+      }));
       return json(res, 502, {
         error: /Maximum call stack|递归/.test(msg) ? '书源规则递归过深，已中止解析（请检查该源的 ruleToc/ruleContent）' : msg,
       });
@@ -6811,7 +7014,7 @@ function removeOldCover(oldUrl, newUrl) {
     if (!wanted.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(wanted)) {
       return json(res, 400, { error: '请填写绝对路径' });
     }
-    const setupRoots = [store.dataDir, path.join(store.dataDir, 'downloads'), store.config.downloadDir].filter(Boolean);
+    const setupRoots = [store.dataDir, path.join(store.dataDir, 'downloads'), store.config.downloadDir, '/vol1/1000', '/vol2/1000', '/vol3/1000', '/vol4/1000', '/vol1/@appshare', '/home'].filter(Boolean);
     const safeWanted = process.platform === 'win32' ? path.resolve(wanted) : safeUserDir(wanted, setupRoots);
     if (!safeWanted) return json(res, 400, { error: '目录不允许（不能指向 @app/系统目录）' });
     try {

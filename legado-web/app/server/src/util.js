@@ -19,6 +19,18 @@ function attachSignal(controller) {
   ext.addEventListener('abort', () => controller.abort(), { once: true });
 }
 
+const STRONG_CHALLENGE_RE = /正在检查您的浏览器|确认您是真人访客|Just a moment|Checking your browser|cf-browser-verification|cf-challenge-running|challenge-platform|__sc_clearance|__sc_rip|安全验证|人机验证|滑动验证|访问验证/i;
+const RISK_STATUS_RE = /cloudflare|cf-ray|cf-challenge|captcha|challenge|verification|频繁|风控|拦截/i;
+
+/** 判断响应体是否为站点浏览器校验/风控页；普通 403 接口不单独判定，避免误伤。 */
+function isChallengeResponse(status, body) {
+  const text = String(body || '');
+  if (!text) return false;
+  const head = text.slice(0, 24000);
+  if (STRONG_CHALLENGE_RE.test(head)) return true;
+  return [403, 429, 503].includes(Number(status)) && RISK_STATUS_RE.test(head);
+}
+
 // 通用工具：HTTP 抓取（cookie/编码/重定向）、文本处理、JSON path
 
 const DEFAULT_UA =
@@ -150,6 +162,12 @@ async function requestOnce(url, options = {}) {
     }
     const ct = res.headers.get('content-type') || '';
     const text = charset ? new TextDecoder(charset).decode(buf) : decodeBody(buf, ct);
+    if (isChallengeResponse(res.status, text)) {
+      const err = new Error(`SOURCE_CHALLENGE HTTP ${res.status}：书源返回浏览器验证/访问拦截页`);
+      err.code = 'SOURCE_CHALLENGE';
+      err.status = res.status;
+      throw err;
+    }
     return { body: text, url: res.url || url, status: res.status, contentType: ct, headers: res.headers };
   } finally {
     clearTimeout(timer);
@@ -343,4 +361,4 @@ function storeCookiesFromLines(url, lines) {
   }
 }
 
-module.exports = { DEFAULT_UA, request, requestBinary, absoluteUrl, decodeEntities, htmlToParagraphs, jsonPath, escapeRegExp, runWithSignal, decodeBody, parseHeaderText, getCookieHeader, storeCookiesFromLines };
+module.exports = { DEFAULT_UA, request, requestBinary, absoluteUrl, decodeEntities, htmlToParagraphs, jsonPath, escapeRegExp, runWithSignal, decodeBody, parseHeaderText, getCookieHeader, storeCookiesFromLines, isChallengeResponse };

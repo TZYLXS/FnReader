@@ -1,5 +1,53 @@
 #!/bin/bash
-# 安装完成后初始化数据目录
-mkdir -p "${TRIM_PKGVAR}" 2>/dev/null
-chmod 755 "${TRIM_PKGVAR}" 2>/dev/null
+set -euo pipefail
+
+# 安装后回调：创建数据目录，并把安装向导收集的配置写入 config.json。
+mkdir -p "${TRIM_PKGVAR}"
+chmod 755 "${TRIM_PKGVAR}"
+
+SERVER_DIR="${TRIM_APPDEST}/server"
+SERVER_LIB="${SERVER_DIR}/lib"
+LIBRARY_PATHS="${SERVER_LIB}"
+
+for runtime_lib in "${SERVER_DIR}"/runtime/node*-x64/lib; do
+  if [ -d "${runtime_lib}" ]; then
+    LIBRARY_PATHS="${runtime_lib}:${LIBRARY_PATHS}"
+  fi
+done
+
+find_node() {
+  local candidate="$1"
+  [ -x "${candidate}" ] || return 1
+  LD_LIBRARY_PATH="${LIBRARY_PATHS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+    "${candidate}" -v >/dev/null 2>&1
+}
+
+NODE_BIN=""
+for candidate in \
+  "${SERVER_DIR}/runtime/node26-x64/bin/node" \
+  "${SERVER_DIR}/runtime/node22-x64/bin/node" \
+  "/var/apps/nodejs_v26/target/bin/node" \
+  "/usr/local/bin/node" \
+  "/usr/bin/node"
+do
+  if find_node "${candidate}"; then
+    NODE_BIN="${candidate}"
+    break
+  fi
+done
+
+if [ -z "${NODE_BIN}" ]; then
+  echo "[install_callback] 未找到可运行的 Node.js，无法写入安装向导配置" >&2
+  exit 1
+fi
+
+export LD_LIBRARY_PATH="${LIBRARY_PATHS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export WIZARD_APP_USER="legado"
+export WIZARD_APP_UID
+export WIZARD_APP_GID
+WIZARD_APP_UID="$(id -u legado 2>/dev/null || true)"
+WIZARD_APP_GID="$(getent group legado 2>/dev/null | cut -d: -f3 || true)"
+
+"${NODE_BIN}" "${SERVER_DIR}/install-wizard.cjs"
+
 exit 0

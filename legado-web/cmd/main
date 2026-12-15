@@ -2,24 +2,57 @@
 # Legado 阅读 - fnOS 生命周期脚本（启动/停止/状态）
 
 RUNTIME_ROOT="${TRIM_APPDEST}/server/runtime"
+SERVER_LIB="${TRIM_APPDEST}/server/lib"
 ARCH=$(uname -m 2>/dev/null || echo x86_64)
 case "$ARCH" in
   aarch64|arm64) ARCH_TAG=arm64 ;;
+  armv7l|armv7|armhf) ARCH_TAG=armv7l ;;
+  armv6l) ARCH_TAG=armv6l ;;
+  x86_64|amd64) ARCH_TAG=x64 ;;
   *) ARCH_TAG=x64 ;;
 esac
-# 优先 Node 26，其次 Node 22；支持 x64 / arm64 双运行时
+# 优先 Node 26，其次 Node 22；支持 x64 / arm64 / armv7l 多运行时。
+# 注意：Node 24 起官方不再提供 32 位 armv7 二进制，armv7 设备只会命中 node22-armv7l。
 NODE_BIN=""
 NODE_RUNTIME_LIB=""
+
+join_lib_path() {
+  local runtime_lib="$1"
+  local prefix=""
+  if [ -d "$runtime_lib" ]; then
+    prefix="$runtime_lib"
+  fi
+  if [ -d "$SERVER_LIB" ]; then
+    if [ -n "$prefix" ]; then
+      prefix="$prefix:$SERVER_LIB"
+    else
+      prefix="$SERVER_LIB"
+    fi
+  fi
+  if [ -n "$prefix" ]; then
+    printf '%s%s' "$prefix" "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  else
+    printf '%s' "${LD_LIBRARY_PATH:-}"
+  fi
+}
+
+node_works() {
+  local node_bin="$1"
+  local runtime_lib="$2"
+  [ -n "$node_bin" ] && [ -x "$node_bin" ] || return 1
+  LD_LIBRARY_PATH="$(join_lib_path "$runtime_lib")" "$node_bin" -v >/dev/null 2>&1
+}
+
 for ver in 26 22; do
   cand="$RUNTIME_ROOT/node${ver}-${ARCH_TAG}"
-  if [ -x "$cand/bin/node" ]; then
+  if node_works "$cand/bin/node" "$cand/lib"; then
     NODE_BIN="$cand/bin/node"
     NODE_RUNTIME_LIB="$cand/lib"
     break
   fi
 done
 # 兼容旧目录结构
-if [ -z "$NODE_BIN" ] && [ -x "$RUNTIME_ROOT/node/bin/node" ]; then
+if [ -z "$NODE_BIN" ] && node_works "$RUNTIME_ROOT/node/bin/node" "$RUNTIME_ROOT/node/lib"; then
   NODE_BIN="$RUNTIME_ROOT/node/bin/node"
   NODE_RUNTIME_LIB="$RUNTIME_ROOT/node/lib"
 fi
@@ -30,9 +63,10 @@ SERVER="${TRIM_APPDEST}/server/server.bundle.js"
 LOGFILE="${TRIM_TEMP_LOGFILE:-/dev/null}"
 export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$DATA_DIR/cache/node-compile-cache}"
 export UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-16}"
-# Node 26 官方 Linux 二进制需要 libatomic；每个运行时带自己的私有库目录
-if [ -n "$NODE_RUNTIME_LIB" ] && [ -d "$NODE_RUNTIME_LIB" ]; then
-  export LD_LIBRARY_PATH="$NODE_RUNTIME_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Node 25+ 官方 Linux 二进制需要 libatomic；同时加载运行时私有 lib 和 server/lib 兜底目录。
+NODE_LD_LIBRARY_PATH="$(join_lib_path "$NODE_RUNTIME_LIB")"
+if [ -n "$NODE_LD_LIBRARY_PATH" ]; then
+  export LD_LIBRARY_PATH="$NODE_LD_LIBRARY_PATH"
 fi
 
 is_running() {
@@ -48,11 +82,19 @@ do_start() {
     return 0
   fi
 
-  if [ ! -x "$NODE_BIN" ] && [ -x "/var/apps/nodejs_v26/target/bin/node" ]; then
-    NODE_BIN="/var/apps/nodejs_v26/target/bin/node"
+  if [ -z "$NODE_BIN" ]; then
+    external_node="/var/apps/nodejs_v26/target/bin/node"
+    if node_works "$external_node" ""; then
+      NODE_BIN="$external_node"
+      NODE_RUNTIME_LIB=""
+    fi
   fi
-  if [ ! -x "$NODE_BIN" ]; then
-    NODE_BIN=$(command -v node 2>/dev/null)
+  if [ -z "$NODE_BIN" ]; then
+    system_node="$(command -v node 2>/dev/null || true)"
+    if node_works "$system_node" ""; then
+      NODE_BIN="$system_node"
+      NODE_RUNTIME_LIB=""
+    fi
   fi
   if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
     echo "未找到 Node.js 26 运行时（内置 runtime 或 nodejs_v26），请重新安装 debug FPK。" > "$LOGFILE"

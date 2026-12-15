@@ -58,6 +58,8 @@ const DEFAULT_CONFIG = {
   // TRE 引擎：EPUB/MOBI 是否交给在线设备代理解析
   accessMode: 'wan', // wan=必须登录（默认）/ lan=仅私网免登录
   treProxy: true,
+  // 搜索 / 目录 / 正文优先派发给软总线上的独立解析引擎（失败再回退本机）
+  preferRemote: false,
   treClientUrl: '',
   serviceBase: '',
   treClientToken: '',

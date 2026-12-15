@@ -1,0 +1,81 @@
+[
+  {
+    "stepTitle": "访问安全",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "广域网模式需要访问令牌；局域网模式仅允许私网免令牌访问网页。手机客户端仍可在「设置 → 手机接入」查看或重置接入令牌。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_access_mode",
+        "label": "访问模式",
+        "initValue": "wan",
+        "options": [
+          {
+            "label": "广域网 / 令牌模式（推荐）",
+            "value": "wan"
+          },
+          {
+            "label": "仅局域网免登录",
+            "value": "lan"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_api_token",
+        "label": "初始访问令牌（留空自动生成）",
+        "rules": [
+          {
+            "required": false,
+            "pattern": "^$|^[A-Za-z0-9_-]{8,64}$",
+            "message": "令牌需为 8-64 位字母、数字、下划线或短横线；也可以留空自动生成。"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "解析与下载",
+    "items": [
+      {
+        "type": "select",
+        "field": "wizard_ebook_mode",
+        "label": "电子书解析引擎",
+        "initValue": "proxy",
+        "options": [
+          {
+            "label": "手机优先代理（推荐）",
+            "value": "proxy"
+          },
+          {
+            "label": "仅本机解析",
+            "value": "local"
+          },
+          {
+            "label": "关闭电子书解析",
+            "value": "off"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_download_dir",
+        "label": "下载 / TXT 传输缓存目录（留空使用应用数据目录）",
+        "initValue": "",
+        "rules": [
+          {
+            "required": false,
+            "pattern": "^$|^/[^\\x00-\\x1f]*$",
+            "message": "请输入以 / 开头的绝对路径，或留空使用默认目录。"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "该目录用于整本 TXT 导出、手机传书和传输缓存，不替代首次打开网页时的软总线接入确认。自定义目录需位于已授权存储空间，并确保 legado 用户可读写。"
+      }
+    ]
+  }
+]

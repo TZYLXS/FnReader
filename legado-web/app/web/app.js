@@ -2876,8 +2876,9 @@ async function renderSetup() {
           <div class="desc" id="setup-hint" style="margin-top:6px">确认后自动创建目录并开启软总线（手机端任务接收）。</div>
         </div>
         <div class="row" style="display:block">
-          <div class="label">可选目录</div>
-          <select id="setup-pick" style="width:100%;margin-top:8px;font-size:12px"></select>
+          <div class="label">选择保存位置</div>
+          <select id="setup-pick" style="width:100%;margin-top:8px;font-size:13px"></select>
+          <div class="desc" style="margin-top:4px">从下拉列表选择；也可选「自定义路径」手动填写</div>
         </div>
       </div>
       <div class="section">
@@ -2898,11 +2899,17 @@ async function renderSetup() {
   if (input) input.value = st.cacheDir || '';
   const pick = $('#setup-pick');
   if (pick && st.dirs) {
-    pick.innerHTML = st.dirs
-      .map((d) => `<option value="${esc(d.path)}" ${d.path === st.cacheDir ? 'selected' : ''}>${esc(d.label)} — ${esc(d.path)}</option>`)
-      .join('');
+    pick.innerHTML =
+      st.dirs
+        .map((d) => `<option value="${esc(d.path)}" ${d.path === st.cacheDir ? 'selected' : ''}>${esc(d.label)} — ${esc(d.path)}</option>`)
+        .join('') + '<option value="__custom__">自定义路径…</option>';
     pick.onchange = () => {
-      if (input) input.value = pick.value;
+      if (!input) return;
+      if (pick.value === '__custom__') {
+        input.focus();
+        return;
+      }
+      input.value = pick.value;
     };
   }
   const ok = $('#setup-ok');
