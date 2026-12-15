@@ -129,7 +129,9 @@ function appUserCanWrite(dir, uid) {
 }
 
 function setDownloadDir() {
-  const wanted = clean(process.env.wizard_download_dir);
+  let wanted = clean(process.env.wizard_download_dir);
+  // 某些 fnOS 版本会传选项 label 而不是 value；默认项的 label 不是路径
+  if (/默认|应用数据目录/.test(wanted)) wanted = '';
   const uid = Number(clean(process.env.WIZARD_APP_UID));
   const gid = Number(clean(process.env.WIZARD_APP_GID));
   const canChown = process.getuid && process.getuid() === 0 && Number.isFinite(uid) && Number.isFinite(gid);
@@ -163,7 +165,16 @@ function setDownloadDir() {
   }
 
   if (!appUserCanWrite(resolved, uid)) {
-    fail(`下载目录对 legado 用户不可写：${resolved}`);
+    // 共享目录可能尚未授予 legado 用户访问权限；不阻断安装，回退默认目录，授权后可在网页首次引导重新选择。
+    console.warn(`[install-wizard] 目录对 legado 用户不可写，回退默认目录：${resolved}`);
+    const defaultDir = path.join(dataDir, 'downloads');
+    fs.mkdirSync(path.join(defaultDir, 'cache'), { recursive: true });
+    if (canChown) {
+      fs.chownSync(defaultDir, uid, gid);
+      fs.chownSync(path.join(defaultDir, 'cache'), uid, gid);
+    }
+    config.downloadDir = defaultDir;
+    return;
   }
 
   config.downloadDir = resolved;

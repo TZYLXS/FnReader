@@ -48,6 +48,6 @@ export WIZARD_APP_GID
 WIZARD_APP_UID="$(id -u legado 2>/dev/null || true)"
 WIZARD_APP_GID="$(getent group legado 2>/dev/null | cut -d: -f3 || true)"
 
-"${NODE_BIN}" "${SERVER_DIR}/install-wizard.cjs"
+"${NODE_BIN}" "${SERVER_DIR}/install-wizard.cjs" || echo "[install_callback] install-wizard 失败，保留默认配置" >&2
 
 exit 0
