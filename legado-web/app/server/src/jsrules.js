@@ -146,92 +146,184 @@ function timeFormat(ts) {
   return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function plainData(value, depth = 0, seen = new Set()) {
+  if (value == null) return null;
+  const kind = typeof value;
+  if (kind === 'string' || kind === 'number' || kind === 'boolean') return value;
+  if (kind === 'bigint') return value.toString();
+  if (kind !== 'object') return null;
+  if (seen.has(value) || depth > 6) return null;
+  seen.add(value);
+  if (Array.isArray(value)) return value.slice(0, 200).map((item) => plainData(item, depth + 1, seen));
+  const out = {};
+  for (const key of Object.keys(value).slice(0, 100)) {
+    if (typeof value[key] === 'function') continue;
+    out[key] = plainData(value[key], depth + 1, seen);
+  }
+  return out;
+}
+
+// 引导脚本在沙箱里执行，这样 java.* 的函数属于沙箱自己的 Function。
+// 宿主回调只在这个闭包里，跑完就从全局删掉，规则代码拿不到宿主 Function。
+const SANDBOX_BOOTSTRAP = `
+'use strict';
+const host = globalThis.__host;
+delete globalThis.__host;
+function call(op, payload) {
+  let out;
+  try {
+    out = host(op, payload == null ? '' : String(payload));
+  } catch (e) {
+    const msg = e && typeof e === 'object' ? String(e.message || 'error') : String(e);
+    throw new Error(msg);
+  }
+  if (out == null) return '';
+  const kind = typeof out;
+  if (kind !== 'string' && kind !== 'number' && kind !== 'boolean') throw new Error('bad host return');
+  return out;
+}
+const init = JSON.parse(call('init', ''));
+globalThis.result = init.result == null ? '' : init.result;
+globalThis.baseUrl = init.baseUrl || '';
+globalThis.book = init.book || {};
+globalThis.source = init.source || {};
+globalThis.key = init.key || '';
+globalThis.page = init.page || 1;
+const mem = Object.create(null);
+globalThis.java = {
+  ajax: (url, opts) => call('ajax', JSON.stringify({
+    url: String(url == null ? '' : url),
+    method: opts && opts.method ? String(opts.method) : undefined,
+    body: opts && opts.body != null ? String(opts.body) : undefined,
+    headers: opts && opts.headers != null ? opts.headers : undefined,
+  })),
+  ajaxAll: (urls) => (Array.isArray(urls) ? urls : []).map((u) => call('ajax', JSON.stringify({ url: String(u) }))),
+  post: (url, body, headers) => call('ajax', JSON.stringify({
+    url: String(url == null ? '' : url),
+    method: 'POST',
+    body: body != null ? String(body) : '',
+    headers: headers != null ? headers : undefined,
+  })),
+  head: (url, headers) => call('ajax', JSON.stringify({
+    url: String(url == null ? '' : url),
+    method: 'HEAD',
+    headers: headers != null ? headers : undefined,
+  })),
+  connect: (url) => {
+    const body = call('ajax', JSON.stringify({ url: String(url == null ? '' : url) }));
+    return { url: String(url), body, getResponseCode: () => 200, getResponseMessage: () => 'OK' };
+  },
+  base64Encode: (s) => call('b64e', String(s)),
+  base64Decode: (s) => call('b64d', String(s)),
+  md5Encode: (s) => call('md5', String(s)),
+  md5Encode16: (s) => call('md5', String(s)).slice(8, 24),
+  encodeURI: (s) => encodeURIComponent(String(s)),
+  timeFormat: (ts) => {
+    const d = new Date(Number(ts) || Date.now());
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  },
+  log: (msg) => { call('log', String(msg)); },
+  put: (k, v) => { mem[String(k)] = v; return v; },
+  get: (k) => (Object.prototype.hasOwnProperty.call(mem, String(k)) ? mem[String(k)] : undefined),
+  getString: (rule) => call('getString', String(rule)),
+  getStringList: (rule) => {
+    const parsed = JSON.parse(call('getStringList', String(rule)) || '[]');
+    const list = Array.isArray(parsed) ? parsed.map((item) => String(item)) : [];
+    list.size = () => list.length;
+    list.get = (i) => list[Number(i) || 0];
+    return list;
+  },
+  getElements: (rule) => {
+    try { return JSON.parse(call('getElements', String(rule)) || '[]'); }
+    catch (e) { return []; }
+  },
+  toast: () => {},
+  longToast: () => {},
+};
+globalThis.cookie = {
+  getCookie: (u) => call('cookie', String(u)),
+  setCookie: () => {},
+};
+globalThis.cache = {
+  get: (k) => globalThis.java.get(k),
+  put: (k, v) => globalThis.java.put(k, v),
+  delete: (k) => { delete mem[String(k)]; },
+};
+globalThis.JavaImporter = (...args) => ({ __packages: args });
+globalThis.Packages = {};
+globalThis.importClass = () => {};
+globalThis.importPackage = () => {};
+globalThis.console = { log: (...args) => call('log', args.join(' ')) };
+globalThis.globalThis = globalThis;
+`;
+
 /**
  * 执行 @js: 代码
  * @param {string} code
  * @param {object} ctx {result, baseUrl, book, source, key, page, getString(rule), log}
  */
 function runJs(code, ctx = {}) {
-  const store = new Map();
   const logs = [];
   const sourceHeaders = parseHeaderText(ctx.source && ctx.source.header);
   const withSource = (opts = {}) => ({ ...opts, headers: { ...sourceHeaders, ...parseHeaderText(opts.headers) } });
-  const java = {
-    ajax: (url, opts = {}) => syncFetch(String(url), withSource(opts)),
-    ajaxAll: (urls) => (Array.isArray(urls) ? urls : []).map((u) => syncFetch(String(u), withSource({}))),
-    post: (url, body, headers) => syncFetch(String(url), { method: 'POST', body, headers: { ...sourceHeaders, ...parseHeaderText(headers) } }),
-    head: (url, headers) => syncFetch(String(url), { method: 'HEAD', headers: { ...sourceHeaders, ...parseHeaderText(headers) } }),
-    connect: (url) => {
-      const body = syncFetch(String(url), withSource({}));
-      return { url: String(url), body, getResponseCode: () => 200, getResponseMessage: () => 'OK' };
-    },
-    base64Encode,
-    base64Decode,
-    md5Encode: md5,
-    md5Encode16: (s) => md5(s).slice(8, 24),
-    encodeURI: (s) => encodeURIComponent(String(s)),
-    timeFormat,
-    log: (msg) => logs.push(String(msg)),
-    put: (k, v) => store.set(String(k), v),
-    get: (k) => (store.has(String(k)) ? store.get(String(k)) : undefined),
-    getString: (rule) => (ctx.getString ? ctx.getString(String(rule)) : ''),
-    getStringList: (rule) => {
-      const list = ctx.getStringList ? ctx.getStringList(String(rule)) : (ctx.getString ? [ctx.getString(String(rule))] : []);
-      const arr = Array.isArray(list) ? list.slice() : [];
-      // Legado 的 java.getStringList 返回 Java List：规则里常用 .size() / .get(i)
-      arr.size = () => arr.length;
-      arr.get = (i) => arr[Number(i) || 0];
-      return arr;
-    },
-    getElements: (rule) => (ctx.getElements ? ctx.getElements(String(rule)) : []),
-    toast: () => {},
-    longToast: () => {},
+  const init = {
+    result: ctx.result != null && typeof ctx.result === 'object' ? plainData(ctx.result) : (ctx.result == null ? '' : ctx.result),
+    baseUrl: String(ctx.baseUrl || ''),
+    key: String(ctx.key || ''),
+    page: Number(ctx.page) || 1,
+    book: plainData(ctx.book) || {},
+    source: plainData(ctx.source) || {},
   };
-  const source = ctx.source || {};
-  const book = ctx.book || {};
-  const cookie = {
-    getCookie: (u) => (ctx.getCookie ? ctx.getCookie(String(u)) : ''),
-    setCookie: () => {},
-  };
-  const cache = {
-    get: (k) => java.get(String(k)),
-    put: (k, v) => java.put(String(k), v),
-    delete: (k) => store.delete(String(k)),
-  };
-  const sandbox = {
-    result: ctx.result,
-    baseUrl: ctx.baseUrl || '',
-    book,
-    source,
-    cookie,
-    cache,
-    java,
-    key: ctx.key || '',
-    page: ctx.page || 1,
-    JSON,
-    Math,
-    Date,
-    String,
-    Number,
-    Boolean,
-    Array,
-    Object,
-    RegExp,
-    encodeURIComponent,
-    decodeURIComponent,
-    parseInt,
-    parseFloat,
-    console: { log: (...a) => logs.push(a.join(' ')) },
-    // Rhino 常用内置：很多老源直接 new JavaImporter(...)，没有它会整条规则报错
-    JavaImporter: (...args) => ({ __packages: args }),
-    Packages: {},
-    importClass: () => {},
-    importPackage: () => {},
-  };
-  sandbox.globalThis = sandbox;
+  const initJson = JSON.stringify(init);
+  function hostCall(op, payload) {
+    switch (op) {
+      case 'init':
+        return initJson;
+      case 'ajax': {
+        const msg = JSON.parse(String(payload || '{}'));
+        const opts = {};
+        if (msg.method) opts.method = String(msg.method);
+        if (msg.body != null) opts.body = String(msg.body);
+        if (msg.headers != null) opts.headers = msg.headers;
+        return String(syncFetch(String(msg.url || ''), withSource(opts)));
+      }
+      case 'b64e':
+        return base64Encode(payload);
+      case 'b64d':
+        return base64Decode(payload);
+      case 'md5':
+        return md5(payload);
+      case 'log':
+        logs.push(String(payload));
+        return '';
+      case 'getString':
+        return String(ctx.getString ? ctx.getString(String(payload)) : '');
+      case 'getStringList': {
+        const list = ctx.getStringList
+          ? ctx.getStringList(String(payload))
+          : (ctx.getString ? [ctx.getString(String(payload))] : []);
+        const arr = Array.isArray(list) ? list.slice(0, 500).map((item) => String(item)) : [];
+        return JSON.stringify(arr);
+      }
+      case 'getElements': {
+        const nodes = ctx.getElements ? ctx.getElements(String(payload)) : [];
+        return JSON.stringify(plainData(Array.isArray(nodes) ? nodes : []) ?? []);
+      }
+      case 'cookie':
+        return String(ctx.getCookie ? ctx.getCookie(String(payload)) : '');
+      default:
+        return '';
+    }
+  }
+  // 全局对象用空原型。普通对象当全局时，this.constructor 能摸回宿主 Function。
+  const sandbox = Object.create(null);
+  sandbox.__host = hostCall;
   const context = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
   let value;
   try {
+    vm.runInContext(SANDBOX_BOOTSTRAP, context, { timeout: 2000 });
+    delete sandbox.__host;
     value = vm.runInContext(String(code), context, { timeout: 8000 });
   } catch (e) {
     throw new Error(`JS规则执行失败: ${e.message}`);
