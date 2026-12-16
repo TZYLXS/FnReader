@@ -9,7 +9,7 @@ SERVER_DIR="${TRIM_APPDEST}/server"
 SERVER_LIB="${SERVER_DIR}/lib"
 LIBRARY_PATHS="${SERVER_LIB}"
 
-for runtime_lib in "${SERVER_DIR}"/runtime/node*-x64/lib; do
+for runtime_lib in "${SERVER_DIR}"/runtime/node*-x64/lib "${SERVER_DIR}"/runtime/node/lib; do
   if [ -d "${runtime_lib}" ]; then
     LIBRARY_PATHS="${runtime_lib}:${LIBRARY_PATHS}"
   fi
