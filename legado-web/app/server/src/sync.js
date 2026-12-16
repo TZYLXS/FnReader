@@ -92,8 +92,10 @@ function buildSyncPayload(store, opts = {}) {
       toc: '/api/m/toc?token=…&url=<bookUrl>',
       content: '/api/m/content?token=…&url=<bookUrl>&index=<n>',
       progress: 'POST /api/m/progress  {bookUrl,index,pos,title}',
+      /* SPECIAL:BEGIN */
       apk: '/api/client/apk',
       apkInfo: '/api/client/apk/info',
+      /* SPECIAL:END */
       apkFallback: String(opts.apkFallback || ''),
     },
   };
