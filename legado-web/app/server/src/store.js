@@ -57,6 +57,7 @@ const DEFAULT_CONFIG = {
   ebookMode: 'proxy',
   // TRE 引擎：EPUB/MOBI 是否交给在线设备代理解析
   accessMode: 'wan', // wan=必须登录（默认）/ lan=仅私网免登录
+  ipv6Listen: false, // 默认仅监听 IPv4；true 时监听 ::（IPv4/IPv6 双栈）需重启应用
   treProxy: true,
   // 搜索 / 目录 / 正文优先派发给软总线上的独立解析引擎（失败再回退本机）
   preferRemote: false,

@@ -3520,6 +3520,9 @@ async function renderSettings() {
           </div>
           <button class="btn" id="copy-ipv6-alts">复制</button>
         </div>
+        <div class="row"><div class="label">IPv6 监听<div class="desc">默认关闭，仅监听 IPv4。开启后监听 ::（IPv4/IPv6 双栈），如路由器/防火墙放行 IPv6，服务可能被公网直接访问，存在安全风险；修改后需重启应用生效。</div></div>
+          <div class="switch ${cfg.ipv6Listen === true ? 'on' : ''}" id="sw-ipv6"></div>
+        </div>
         <div class="row"><div class="label">访问模式<div class="desc" id="access-mode-desc">局域网模式：仅私网免登录；广域网模式：必须登录</div></div>
           <select id="set-access-mode" style="max-width:46%;font-size:12px">
             <option value="lan" ${cfg.accessMode === 'wan' ? '' : 'selected'}>局域网模式（仅私网，免登录）</option>
@@ -3938,6 +3941,20 @@ async function renderSettings() {
         swMeta.classList.toggle('on', on);
         saveConfig({ metaFallback: on });
         toast(on ? '已开启：缺封面/简介/评分时自动补全' : '已关闭亚马逊出版物封面');
+      };
+
+    const swIpv6 = $('#sw-ipv6');
+    if (swIpv6)
+      swIpv6.onclick = async () => {
+        const on = !swIpv6.classList.contains('on');
+        swIpv6.classList.toggle('on', on);
+        try {
+          await saveConfig({ ipv6Listen: on });
+          toast(on ? '已开启 IPv6 监听，请重启应用后生效；请确认防火墙已限制公网访问' : '已关闭 IPv6 监听，重启应用后生效');
+        } catch (e) {
+          swIpv6.classList.toggle('on', !on);
+          toast('保存失败：' + e.message);
+        }
       };
 
     // 优先手机解析

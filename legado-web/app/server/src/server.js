@@ -7347,7 +7347,9 @@ function mergeFeedIntoBook(feed) {
       directBase: directBase(),
       lanIp: lanIp(),
       lanIps: allLanIps().map((ip) => `http://${ip}:${process.env.TRIM_SERVICE_PORT || process.env.PORT || 1122}`),
-      ipv6Lans: allLanIpv6().map((ip) => `http://[${ip}]:${process.env.TRIM_SERVICE_PORT || process.env.PORT || 1122}`),
+      ipv6Lans: store.config.ipv6Listen === true
+        ? allLanIpv6().map((ip) => `http://[${ip}]:${process.env.TRIM_SERVICE_PORT || process.env.PORT || 1122}`)
+        : [],
     };
     // 令牌只给本机（fnOS 网关）或已带令牌的请求，避免局域网里随手读走
     const trusted = isLocalRequest(req) || checkApiToken(req, url) || cookieOf(req, 'fr_token') === apiToken();
@@ -7608,8 +7610,11 @@ function main() {
   }
 })();
 
-tcp.listen(PORT, '::', () => {
-  console.log(`[legado-web] http://[::]:${PORT}（IPv4/IPv6 双栈）`);
+const LISTEN_HOST = store.config.ipv6Listen === true ? '::' : '0.0.0.0';
+tcp.listen(PORT, LISTEN_HOST, () => {
+  console.log(LISTEN_HOST === '::'
+    ? `[legado-web] http://[::]:${PORT}（IPv4/IPv6 双栈，已手动开启 IPv6 监听）`
+    : `[legado-web] http://0.0.0.0:${PORT}（仅 IPv4；IPv6 监听默认关闭）`);
   // 书城兜底：启动后台补全缺封面/简介的书（每次最多 6 本，顺序执行）
   if (store.config.metaFallback !== false) {
     setTimeout(async () => {
