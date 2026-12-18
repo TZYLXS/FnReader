@@ -1,5 +1,5 @@
 appname=legado-web
-version=5.3.3
+version=5.3.4
 display_name=阅读Pro
 desc=在 fnOS 浏览器/App 中读书：兼容 Legado 书源，支持书架、搜索、订阅、整本下载与进度同步。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=legado-web.main
 service_port=1122
 checkport=false
 ctl_stop=true
-changelog=5.3.3：默认仅监听 IPv4；新增 IPv6 监听开关（默认关闭，需重启应用，含公网暴露风险提示）；送审包源码级构建与语法校验
+changelog=5.3.4：修复设备密钥死锁：服务端设备记录重建时沿用客户端已有密钥，不再用新密钥锁死旧客户端；默认 IPv4 监听

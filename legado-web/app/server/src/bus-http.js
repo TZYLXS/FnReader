@@ -46,6 +46,7 @@ async function handle(req, res, url) {
     const id = searchParams.get('id') || req.headers['x-device-id'] || '';
     const hello = remote.hello({
       id,
+      secret: secretOf(req),
       name: searchParams.get('name') || req.headers['x-device-name'] || '',
       model: searchParams.get('model') || req.headers['x-device-model'] || '',
       version: searchParams.get('ver') || '',

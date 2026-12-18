@@ -129,8 +129,15 @@ function hello(info = {}) {
   let issuedSecret = '';
   let secret = prev.secret || '';
   if (!secret) {
-    secret = crypto.randomBytes(24).toString('hex');
-    issuedSecret = secret;
+    // 服务端设备记录丢失/重建时，客户端可能仍持有旧密钥：
+    // 新记录优先沿用客户端本次携带的有效密钥，避免旧客户端被新生成的密钥锁死。
+    const provided = String(info.secret || '').trim();
+    if (/^[A-Za-z0-9_-]{16,96}$/.test(provided)) {
+      secret = provided;
+    } else {
+      secret = crypto.randomBytes(24).toString('hex');
+      issuedSecret = secret;
+    }
   }
   const dev = {
     id,
