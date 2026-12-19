@@ -947,15 +947,16 @@ async function handleSearchSSE(req, res, params) {
         const phoneMs = Math.max(5000, Math.min(12000, deadline - Date.now()));
         try {
           const r = await phoneSearch(source.bookSourceUrl, key, phoneMs);
+          const viaSource = viaSourceOf(r.by, 'phone');
           const list = r.ok && r.data && Array.isArray(r.data.books) ? r.data.books : [];
           if (!closed && list.length) {
             const books = rankSearchBooks(
-              list.map((b) => ({ ...b, viaPhone: true, origin: b.origin || source.bookSourceUrl, originName: b.originName || source.bookSourceName })),
+              list.map((b) => ({ ...b, viaPhone: true, viaSource, origin: b.origin || source.bookSourceUrl, originName: b.originName || source.bookSourceName })),
               key
             );
             found += books.length;
             bumpUsage('phoneSearch');
-            send({ type: 'result', source: source.bookSourceName, id: source.bookSourceUrl, books, via: 'phone' });
+            send({ type: 'result', source: source.bookSourceName, id: source.bookSourceUrl, books, via: 'phone', viaSource });
             doneCount++;
             send({
               type: 'source-done',
@@ -1092,13 +1093,14 @@ async function handleSearchSSE(req, res, params) {
           phoneFallbacks++;
           const phoneMs = Math.max(5000, Math.min(15000, deadline - Date.now()));
           const r = await phoneSearch(source.bookSourceUrl, key, phoneMs);
+          const viaSource = viaSourceOf(r.by, 'phone');
           if (!challengeBlocked && isChallengeError(r)) {
             markSourceChallenge(source, r.error || r.data);
           }
           if (!closed && r.ok && r.data && Array.isArray(r.data.books) && r.data.books.length) {
-            const fromPhone = rankSearchBooks(r.data.books.map((b) => ({ ...b, viaPhone: true, origin: b.origin || source.bookSourceUrl })), key);
+            const fromPhone = rankSearchBooks(r.data.books.map((b) => ({ ...b, viaPhone: true, viaSource, origin: b.origin || source.bookSourceUrl })), key);
             found += fromPhone.length;
-            send({ type: 'result', source: source.bookSourceName, id: source.bookSourceUrl, books: fromPhone, via: 'phone' });
+            send({ type: 'result', source: source.bookSourceName, id: source.bookSourceUrl, books: fromPhone, via: 'phone', viaSource });
             doneCount++;
             send({
               type: 'source-done',
@@ -3638,6 +3640,16 @@ function releasePhoneSlot() {
 }
 
 /** 通过软总线搜一个源（带排队 + 熔断） */
+/** 外置结果的来源：来自手机 / 来自引擎（x86 / linux 桌面端） */
+function viaSourceOf(deviceId, fallback = 'phone') {
+  try {
+    if (!deviceId) return fallback;
+    const dev = remote.listDevices().find((d) => d.id === deviceId);
+    const kind = require('./busweights').deviceKind(dev);
+    return kind === 'android' ? 'phone' : 'engine';
+  } catch { return fallback; }
+}
+
 async function phoneSearch(source, key, waitMs = 20000) {
   if (Date.now() < phoneBlockedUntil) return { ok: false, error: 'bus-cooling' };
   await acquirePhoneSlot();

@@ -478,7 +478,7 @@ function complete(id, ok, data, error, deviceId = '') {
   clearTimeout(job.timer);
   jobs.delete(id);
   done.set(id, { at: Date.now(), by: deviceId || '', ok: !!ok, type: job.type });
-  if (job.resolve) job.resolve(ok ? { ok: true, data } : { ok: false, error: error || 'failed' });
+  if (job.resolve) job.resolve(ok ? { ok: true, data, by: deviceId || '' } : { ok: false, error: error || 'failed', by: deviceId || '' });
   saveSoon();
   notifyWaiters();
   return true;

@@ -284,8 +284,13 @@ function injectBack(path) {
   const a = document.createElement('a');
   a.className = 'backbtn';
   a.href = '#/shelf';
-  a.setAttribute('aria-label', '返回书架');
+  a.setAttribute('aria-label', '返回上一页');
   a.textContent = '‹';
+  a.onclick = (e) => {
+    e.preventDefault();
+    if (history.length > 1) history.back();
+    else location.hash = '#/shelf';
+  };
   bar.prepend(a);
 }
 
@@ -802,22 +807,25 @@ async function ensureSources() {
 
 async function renderSearch() {
   view.innerHTML = `
-    <header class="topbar"><h1>搜索</h1><span class="sub" id="src-count"></span></header>
-    <div class="chips" id="mode-row" style="padding-bottom:0">
-      <button class="chip on" data-mode="book">找书</button>
-      <button class="chip" data-mode="feed">订阅</button>
-      <button class="chip ${state.search.remote ? 'on' : ''}" id="chip-remote" title="用手机端解析器搜索">📱 手机解析</button>
-      <button class="chip ${state.search.official ? 'on' : ''}" id="chip-official" title="包含起点 / QQ阅读 / 掌阅等正版接口源">正版源</button>
-      <button class="chip" id="chip-daily">每日推荐</button>
-    </div>
+    <header class="topbar"><button class="icon-btn" id="search-back" aria-label="返回上一页">‹</button><h1>搜索</h1><span class="sub" id="src-count"></span></header>
     <div class="searchbar">
       <input id="kw" type="search" placeholder="书名 / 作者" enterkeyhint="search" />
       <select id="scope" class="scope-select" aria-label="搜索范围"></select>
       <button class="btn primary" id="go">搜索</button>
     </div>
+    <div class="chips" id="mode-row" style="padding-bottom:0">
+      <button class="chip on" data-mode="book">找书</button>
+      <button class="chip" data-mode="feed">订阅</button>
+      <button class="chip ${state.search.remote ? 'on' : ''}" id="chip-remote" title="用外置解析器（手机或引擎）搜索">外置解析</button>
+      <button class="chip ${state.search.official ? 'on' : ''}" id="chip-official" title="包含起点 / QQ阅读 / 掌阅等正版接口源">正版源</button>
+      <button class="chip" id="chip-daily">每日推荐</button>
+    </div>
     <div class="progress-line" id="academic-hint" style="display:none"></div>
     <div class="progress-line" id="search-status"></div>
     <div class="results" id="results"></div>`;
+
+  const sBack = $('#search-back');
+  if (sBack) sBack.onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/shelf'));
 
   $('#mode-row').onclick = (e) => {
     const b = e.target.closest('.chip');
@@ -829,7 +837,7 @@ async function renderSearch() {
     if (b.id === 'chip-remote') {
       state.search.remote = !state.search.remote;
       b.classList.toggle('on', state.search.remote);
-      toast(state.search.remote ? '已开启手机解析：本机解析失败的源会交给手机' : '已关闭手机解析');
+      toast(state.search.remote ? '已开启外置解析：优先交给在线手机/引擎' : '已关闭外置解析：使用本机解析');
       return;
     }
     if (b.id === 'chip-official') {
@@ -1096,27 +1104,65 @@ async function renderDetail() {
   const inShelf = data.inShelf;
   const cover = b.coverUrl ? `<img src="${esc(coverSrc(b.coverUrl, b.bookUrl))}" onerror="this.remove()" />` : `<span class="ph">${esc((b.name || '?').slice(0, 1))}</span>`;
 
+  const chapterText = Number(b.totalChapterNum) ? `${b.totalChapterNum} 章` : (inShelf ? '校验中…' : '加入书架后校验');
+  const authorShort = (b.author || '未').replace(/^作者[:：]\s*/, '').slice(0, 1);
   $('#detail-body').innerHTML = `
-    <div class="detail-head">
-      <div class="detail-cover">${cover}</div>
-      <div class="detail-meta">
-        <h2>${esc(b.name || '未知书名')}</h2>
-        <div class="line">${esc(b.author || '未知作者')}</div>
-        ${b.kind ? `<div class="line">${esc(b.kind)}</div>` : ''}
-        ${b.lastChapter ? `<div class="line">最新：${esc(b.lastChapter)}</div>` : ''}
-        <div class="line">来源：${esc(b.originName || b.origin || '未知')}</div>
+    <div class="qd-detail">
+      <div class="qd-top">
+        <section class="qd-book-card">
+          <div class="detail-cover qd-cover">${cover}</div>
+          <div class="qd-info">
+            <h2>${esc(b.name || '未知书名')}</h2>
+            <div class="qd-author">作者：${esc(b.author || '未知作者')}${b.kind ? ' · ' + esc(b.kind) : ''}</div>
+            ${b.lastChapter ? `<div class="qd-line">最新：${esc(b.lastChapter)}</div>` : ''}
+            <div class="qd-line" id="qd-source-line">来源：${esc(b.originName || b.origin || '未知')}（本地引擎 + TOC）</div>
+            <div class="qd-stat-row">
+              <span id="qd-chapters">章节：${esc(chapterText)}</span>
+              ${b.wordCount ? `<span>字数：${esc(String(b.wordCount))}</span>` : ''}
+            </div>
+            <div class="qd-actions">
+              <button class="btn primary" id="detail-add">${inShelf ? '开始阅读' : '加入书架'}</button>
+              <button class="btn" id="detail-add2">${inShelf ? '免费试读' : '加入书架'}</button>
+              <button class="btn" id="detail-download" ${inShelf ? '' : 'disabled'}>下载 TXT</button>
+              <button class="btn" id="detail-cover">换封面</button>
+            </div>
+          </div>
+        </section>
+        <aside class="qd-author-card">
+          <div class="qd-avatar">${esc(authorShort)}</div>
+          <div class="qd-author-name">${esc((b.author || '未知作者').replace(/^作者[:：]\s*/, ''))}</div>
+          <div class="qd-author-meta">来源：${esc(b.originName || '未知')}</div>
+          <div class="qd-author-meta" id="qd-author-chapters">章节：${esc(chapterText)}</div>
+        </aside>
       </div>
-    </div>
-    <div class="detail-actions">
-      <button class="btn ${inShelf ? 'primary' : 'primary'}" id="detail-add">${inShelf ? '开始阅读' : '加入书架'}</button>
-      <button class="btn" id="detail-download" ${inShelf ? '' : 'disabled'}>下载 TXT</button>
-      <button class="btn" id="detail-cover">换封面</button>
-    </div>
-    <div class="section" style="margin:12px 14px">
-      <h3>简介</h3>
-      <div class="detail-intro" id="detail-intro">${esc(b.intro || '暂无简介')}</div>
-      ${b.intro ? '' : '<button class="btn" id="fetch-intro" style="margin-top:8px;padding:6px 12px;font-size:12px">从其它书源 / 晋江获取简介</button>'}
+      <section class="qd-section qd-intro-card">
+        <h3>作品简介</h3>
+        <div class="detail-intro" id="detail-intro">${esc(b.intro || '暂无简介')}</div>
+        ${b.intro ? '' : '<button class="btn" id="fetch-intro" style="margin-top:8px;padding:6px 12px;font-size:12px">从其它书源 / 晋江获取简介</button>'}
+      </section>
     </div>`;
+
+  // 内置引擎 + TOC 校验章节数（加入书架后的书）
+  if (inShelf) {
+    api('/toc?url=' + encodeURIComponent(url) + '&local=1')
+      .then((t) => {
+        const n = Array.isArray(t.chapters) ? t.chapters.length : 0;
+        if (!n) return;
+        const c = $('#qd-chapters');
+        const ac = $('#qd-author-chapters');
+        if (c) c.textContent = `章节：${n} 章`;
+        if (ac) ac.textContent = `章节：${n} 章`;
+      })
+      .catch(() => {});
+  }
+  const add2 = $('#detail-add2');
+  if (add2) {
+    add2.onclick = () => {
+      const mainBtn = $('#detail-add');
+      if (mainBtn) mainBtn.click();
+      else location.hash = '#/read?url=' + encodeURIComponent(url);
+    };
+  }
 
   $('#detail-add').onclick = async () => {
     if (inShelf) {
@@ -1187,7 +1233,7 @@ async function renderDetail() {
       const tip = document.createElement('div');
       tip.className = 'desc';
       tip.style.cssText = 'font-size:11.5px;color:var(--text-2);margin-top:8px';
-      tip.textContent = '简介来源：' + (r.source || '未知') + (r.via === 'phone' ? '（手机解析）' : '');
+      tip.textContent = '简介来源：' + (r.source || '未知') + (r.via === 'phone' ? '（外置解析）' : '');
       box.after(tip);
     } catch (e) {
       if (btn) {
@@ -1241,7 +1287,7 @@ function renderSearchResults() {
         <div class="line2">${esc(item.author || '未知作者')}${item.kind ? ' · ' + esc(item.kind) : ''}</div>
         <div class="line2">${item.lastChapter ? '最新：' + esc(item.lastChapter) : esc(item.intro || '')}</div>
         <div class="actions">
-          <span class="tag">${esc(item.originName || '')}</span>${item.viaPhone ? '<span class="tag" style="background:var(--accent-soft);color:var(--accent)">📱 手机解析</span>' : ''}
+          <span class="tag">${esc(item.originName || '')}</span>${item.viaPhone ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)">${item.viaSource === 'engine' ? '来自引擎' : '来自手机'}</span>` : ''}
           <button class="btn primary add" data-i="${i}" style="margin-left:auto;padding:5px 12px;font-size:13px">加入书架</button>
         </div>
       </div>
@@ -1276,7 +1322,13 @@ async function addBook(book, btn) {
     toast('已加入书架，正在获取完整目录…');
     // 强制 refresh=1：确保拿到全部章节（含分页），而不是书架里的旧/空目录
     try {
-      const d = await api('/toc?refresh=1&url=' + encodeURIComponent(book.bookUrl));
+      let d;
+      // 先用内置引擎校验章节数，避免外置审查/风控卡住 TOC；失败再回退常规刷新
+      try {
+        d = await api('/toc?refresh=1&local=1&url=' + encodeURIComponent(book.bookUrl));
+      } catch {
+        d = await api('/toc?refresh=1&url=' + encodeURIComponent(book.bookUrl));
+      }
       const n = (d.chapters || []).length;
       if (n) {
         book.chapters = d.chapters;
@@ -1290,7 +1342,7 @@ async function addBook(book, btn) {
           }
         }
         btn.textContent = '开始阅读';
-        const srcText = d.via === 'phone' || d.via === 'phone-cache' ? '（手机解析）' : '';
+        const srcText = d.via === 'phone' || d.via === 'phone-cache' || d.via === 'client-task' ? '（外置解析）' : '';
         toast(`《${book.name}》共 ${n} 章${srcText}`);
       } else {
         btn.textContent = '已在书架';
@@ -1371,7 +1423,7 @@ function startSearch(key, opts = {}) {
       status.innerHTML = `<span class="spinner"></span> ${done}/${total || '?'} · 正在搜索：${esc(msg.source)}`;
     } else if (msg.type === 'result') {
       const fresh = msg.books.filter((b) => !state.search.results.some((x) => x.bookUrl === b.bookUrl));
-      if (msg.via === 'phone') fresh.forEach((b) => (b.viaPhone = true));
+      if (msg.via === 'phone') fresh.forEach((b) => { b.viaPhone = true; b.viaSource = msg.viaSource || 'phone'; });
       state.search.results.push(...fresh);
       state.search.results = sortSearchResults(state.search.results, state.search.key || key);
       renderSearchResults();
@@ -3170,7 +3222,7 @@ function showHelp() {
       <p><b>书架</b>：点书封继续阅读，长按可下载整本 TXT；空书架先去「搜索」或导入书源。</p>
       <p><b>搜索</b>：多源聚合，默认只问启用的书源；「设置 → 账号接入」填了 Cookie 后，微信读书/起点会排在最前。</p>
       <p><b>设置 → 书源与规则</b>：书源管理（导入/检测/分组）、替换规则（折叠，导入 Legado 的 exportReplaceRule.json）。</p>
-      <p><b>设置 → 引擎与解析</b>：Python 引擎开关、电子书解析方式（代理解析/仅本机/关闭）、优先手机解析。</p>
+      <p><b>设置 → 引擎与解析</b>：Python 引擎开关、电子书解析方式（代理解析/仅本机/关闭）、优先外置解析。</p>
       <p><b>设置 → 手机接入</b>：把「直连地址 + 访问令牌」填进手机 App；书源导入链接可直接在「阅读」里打开。</p>
       <p><b>设置 → 账号接入</b>：粘贴微信读书 / 起点登录后的 Cookie，仅供内置书源使用，只存本机。</p>
       <p><b>设置 → 数据</b>：书籍数量、本地 .nb 缓存、搜索缓存、导出日志；「刷新封面」会重新抓取全部封面。</p>
@@ -3485,9 +3537,9 @@ async function renderSettings() {
         </div>
       
 
-        <div class="row"><div class="label">优先手机解析<div class="desc">开启后搜索先交给在线设备，失败再本机解析</div></div>
+        <div class="row"><div class="label">优先外置解析<div class="desc">开启后搜索优先交给在线手机/引擎，失败再本机解析</div></div>
           <div class="switch ${cfg.preferRemote ? 'on' : ''}" id="sw-prefer"></div></div>
-        <a class="row" href="#/bus" style="text-decoration:none"><div class="label">手机解析待命<div class="desc" id="bus-summary">查看哪些设备可以代理解析</div></div><span style="color:var(--text-2)">›</span></a>
+        <a class="row" href="#/bus" style="text-decoration:none"><div class="label">外置解析待命<div class="desc" id="bus-summary">查看哪些设备可以代理解析</div></div><span style="color:var(--text-2)">›</span></a>
       
       </div>
       <div class="section">
@@ -3957,14 +4009,14 @@ async function renderSettings() {
         }
       };
 
-    // 优先手机解析
+    // 优先外置解析
     const swPrefer = $('#sw-prefer');
     if (swPrefer)
       swPrefer.onclick = () => {
         const on = !swPrefer.classList.contains('on');
         swPrefer.classList.toggle('on', on);
         saveConfig({ preferRemote: on });
-        toast(on ? '搜索将优先交给手机解析' : '已改回本机优先');
+        toast(on ? '搜索将优先交给外置解析' : '已改回本机优先');
       };
 
     // 软总线摘要
